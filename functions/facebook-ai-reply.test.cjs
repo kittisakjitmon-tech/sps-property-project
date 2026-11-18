@@ -125,6 +125,7 @@ Module._load = function patched(request, parent, isMain) {
     return {
       CONVERSATIONS: 'messenger_conversations',
       FACEBOOK_SECRETS: [],
+      SEND_TIMEOUT_MS: 30000,
       sendFacebookMessage: async (pageId, recipientId, message) => {
         if (imageSendError && message.attachment?.type === 'image') throw imageSendError
         sent.push({ pageId, recipientId, message })
@@ -341,7 +342,7 @@ test('a reply over the limit is rewritten shorter by the model before it is sent
   model([{ text: LONG }], [{ text: 'มีครับ 3 นอน ราคาประมาณ 2.1xxx ล้านบาท สนใจดูไหมครับ' }])
   await receive('มีบ้านไหม')
   assert.equal(sent.length, 1)
-  assert.equal(sent[0].message.text, 'มีครับ 3 นอน ราคาประมาณ 2.1xxx ล้านบาท สนใจดูไหมครับ')
+  assert.equal(sent[0].message.text.split('\n\n').at(-1), 'มีครับ 3 นอน ราคาประมาณ 2.1xxx ล้านบาท สนใจดูไหมครับ')
   assert.equal(modelScript.length, 0, 'both model calls were used')
 })
 
@@ -350,7 +351,7 @@ test('if the rewrite is still too long or fails, the reply is cut instead', asyn
   model([{ text: words }], [{ text: words }])
   const first = await receive('ถามยาวๆ')
   assert.ok(sent[0].message.text.length <= 220)
-  assert.ok(words.startsWith(sent[0].message.text))
+  assert.ok(words.startsWith(sent[0].message.text.split('\n\n').at(-1)))
 
   sent.length = 0
   store.delete(`messenger_conversations/${CID}/messages/${first}`) // answered (stored replies are not kept by this fake)
@@ -371,7 +372,7 @@ test('the limit comes from settings and links do not count toward it', async () 
   store.set('messenger_settings/ai', { enabled: true, maxReplyChars: 100 })
   model([{ text: 'ก'.repeat(150) }], [{ text: 'สั้นลงแล้วครับ' }])
   await receive('x')
-  assert.equal(sent[0].message.text, 'สั้นลงแล้วครับ')
+  assert.equal(sent[0].message.text.split('\n\n').at(-1), 'สั้นลงแล้วครับ')
 
   sent.length = 0
   store.set('messenger_settings/ai', { enabled: true })
@@ -545,7 +546,6 @@ test('showing a single card makes it the property being discussed', async () => 
 
 // ─── Pictures ────────────────────────────────────────────────────────────────
 const STORAGE_URL = 'https://firebasestorage.googleapis.com/v0/b/x/o/messenger%2Fa?alt=media&token=t'
-const PNG = Buffer.from('89504e470d0a1a0a0000', 'hex')
 
 async function receiveWith({ text = '', attachments = [] }) {
   const id = `m${store.size}`
@@ -555,73 +555,40 @@ async function receiveWith({ text = '', attachments = [] }) {
 let seenContents
 const spyModel = reply => { modelScript = [async contents => { seenContents = contents; return [{ text: reply }] }] }
 
-test('with pictures enabled the model gets the customer\'s picture along with the text', async () => {
-  store.set('messenger_settings/ai', { enabled: true, imagesEnabled: true })
-  const fetched = []
-  _test.setImageFetcher(async url => { fetched.push(url); return { mimeType: 'image/png', buffer: PNG } })
-  spyModel('หลังนี้ใช่ SPS-TH-1 ไหมครับ')
-  await receiveWith({ text: 'สนใจหลังนี้', attachments: [{ type: 'image', url: STORAGE_URL }] })
-  assert.deepEqual(fetched, [STORAGE_URL])
-  const last = seenContents[seenContents.length - 1]
-  assert.equal(last.role, 'user')
-  assert.equal(last.parts.at(-1).inlineData.mimeType, 'image/png')
-  assert.equal(last.parts.at(-1).inlineData.data, PNG.toString('base64'))
+test('legacy settings do not send customer pictures or PDFs to the model', async () => {
+  store.set('messenger_settings/ai', { enabled: true, imagesEnabled: true, documentsEnabled: true })
+  spyModel('ผมช่วยดูรายละเอียดทรัพย์ได้ครับ')
+  await receiveWith({
+    text: 'สอบถามบ้านครับ',
+    attachments: [{ type: 'image', url: STORAGE_URL }, { type: 'file', storagePath: 'messenger-private/chat/payslip' }],
+  })
   assert.equal(sent.length, 1)
+  assert.match(JSON.stringify(seenContents), /สอบถามบ้าน/)
+  assert.doesNotMatch(JSON.stringify(seenContents), /inlineData|fileData|firebasestorage|payslip/)
 })
 
-test('a picture on its own is answered when pictures are enabled', async () => {
-  store.set('messenger_settings/ai', { enabled: true, imagesEnabled: true })
-  _test.setImageFetcher(async () => ({ mimeType: 'image/jpeg', buffer: PNG }))
-  spyModel('เห็นรูปแล้วครับ หลังนี้รหัสอะไรครับ')
-  await receiveWith({ attachments: [{ type: 'image', url: STORAGE_URL }] })
-  assert.equal(sent.length, 1)
-  assert.equal(seenContents.at(-1).parts.length, 2)
-})
-
-test('with pictures off a lone picture gets no reply and a picture with text is answered without the image', async () => {
-  _test.setImageFetcher(async () => { throw new Error('must not fetch') })
-  spyModel('ดูรูปไม่ได้ครับ พิมพ์รหัสทรัพย์ให้หน่อยนะครับ')
-  await receiveWith({ attachments: [{ type: 'image', url: STORAGE_URL }] })
+test('an attachment without text is left for staff', async () => {
+  model([{ text: 'ต้องไม่ถูกส่ง' }])
+  await receiveWith({ attachments: [{ type: 'file', storagePath: 'messenger-private/chat/payslip' }] })
   assert.equal(sent.length, 0)
-  await receiveWith({ text: 'หลังนี้ราคาเท่าไหร่', attachments: [{ type: 'image', url: STORAGE_URL }] })
-  assert.equal(sent.length, 1)
-  assert.ok(!JSON.stringify(seenContents).includes('inlineData'))
+  assert.equal(modelScript.length, 1)
 })
 
-test('a picture that cannot be fetched, is too big or is not an image does not break the reply', async () => {
-  store.set('messenger_settings/ai', { enabled: true, imagesEnabled: true, maxImagesPerMessage: 3 })
-  const results = [
-    async () => { throw new Error('boom') },
-    async () => ({ mimeType: 'image/gif', buffer: PNG }),
-    async () => ({ mimeType: 'image/png', buffer: Buffer.alloc(5 * 1024 * 1024) }),
-  ]
-  let call = 0
-  _test.setImageFetcher(async () => results[call++]())
-  spyModel('ขอรหัสทรัพย์ด้วยนะครับ')
-  await receiveWith({
-    text: 'ดูรูปนี้',
-    attachments: [1, 2, 3].map(n => ({ type: 'image', url: `https://scontent.xx.fbcdn.net/${n}.jpg` })),
-  })
-  assert.equal(call, 3)
-  assert.equal(sent.length, 1)
-  assert.ok(!JSON.stringify(seenContents).includes('inlineData'))
+test('OpenRouter settings leave the conversation for staff', async () => {
+  store.set('messenger_settings/ai', { enabled: true, provider: 'openrouter' })
+  model([{ text: 'ต้องไม่ถูกส่ง' }])
+  await receive('สอบถามราคา')
+  assert.equal(sent.length, 0)
+  assert.equal(modelScript.length, 1)
+  assert.equal(conversation().aiStatus.reason, 'provider-paused')
 })
 
-test('only the allowed number of pictures is read, and other hosts or stickers are never fetched', async () => {
-  store.set('messenger_settings/ai', { enabled: true, imagesEnabled: true, maxImagesPerMessage: 1 })
-  const fetched = []
-  _test.setImageFetcher(async url => { fetched.push(url); return { mimeType: 'image/png', buffer: PNG } })
-  spyModel('ได้ครับ')
-  await receiveWith({
-    text: 'ดู',
-    attachments: [
-      { type: 'image', url: 'https://evil.example/x.png' },
-      { type: 'image', stickerId: 1, url: 'https://scontent.xx.fbcdn.net/s.png' },
-      { type: 'image', url: 'https://scontent.xx.fbcdn.net/1.jpg' },
-      { type: 'image', url: 'https://scontent.xx.fbcdn.net/2.jpg' },
-    ],
-  })
-  assert.deepEqual(fetched, ['https://scontent.xx.fbcdn.net/1.jpg'])
+test('phone, email and government ID are filtered from the model history', async () => {
+  spyModel('ทีมงานช่วยตรวจสอบให้ครับ')
+  await receive('สนใจบ้าน เบอร์ 081-234-5678 อีเมล test@example.com เลข 1-2345-67890-12-3')
+  const prompt = JSON.stringify(seenContents)
+  assert.match(prompt, /สนใจบ้าน/)
+  assert.doesNotMatch(prompt, /081-234-5678|test@example\.com|1-2345-67890-12-3/)
 })
 
 // ─── "Property first" mode ───────────────────────────────────────────────────
@@ -760,7 +727,7 @@ test('the team\'s house pictures are sent only when the customer asks, as images
   })
   assert.match(prompt, /แนบรูปแบบบ้านไว้ในแชทนี้ 2 รูป/)
   assert.equal(sent.length, 3)
-  assert.equal(sent[0].message.text, 'ส่งแบบบ้านให้แล้วครับ')
+  assert.equal(sent[0].message.text.split('\n\n').at(-1), 'ส่งแบบบ้านให้แล้วครับ')
   assert.deepEqual(sent.slice(1).map(item => item.message.attachment.payload.url), HOUSE_IMAGES.map(image => image.url))
   assert.equal(sent[1].message.attachment.type, 'image')
   const imageMessages = stored.filter(message => message.extra?.kind === 'images')
@@ -798,7 +765,7 @@ test('a failure while sending house pictures does not undo the text reply', asyn
   sent.push = item => { count += 1; if (count === 2) throw new Error('image rejected'); return original(item) }
   await receive('ขอดูแบบบ้าน')
   assert.equal(count, 2) // the first picture failed and the rest were not tried
-  assert.equal(stored[0].text, 'ส่งแบบบ้านให้แล้วครับ')
+  assert.equal(stored[0].text.split('\n\n').at(-1), 'ส่งแบบบ้านให้แล้วครับ')
   assert.equal(stored.filter(message => message.extra?.kind === 'images').length, 0)
 })
 
@@ -1211,7 +1178,7 @@ test('each AI answer records what it was based on, so the team can see whether i
 test('an answer given with no house information says so', async () => {
   model([{ text: 'สวัสดีครับ' }])
   await receive('สวัสดี')
-  assert.deepEqual(stored[0].extra.aiContext, { properties: [], listings: 0, note: false, pictures: 0, documents: 0, tools: [] })
+  assert.deepEqual(stored[0].extra.aiContext, { properties: [], listings: 0, note: false, pictures: 0, tools: [] })
 })
 
 test('after a reset the AI does not see the earlier messages, greets again, and its limits start over', async () => {
@@ -1382,20 +1349,6 @@ test('a team retry does not wait', async () => {
   assert.deepEqual(slept, [])
 })
 
-test('a picture sent just before the question is seen with it', async () => {
-  store.set('messenger_settings/ai', { enabled: true, imagesEnabled: true })
-  const fetched = []
-  _test.setImageFetcher(async url => { fetched.push(url); return { mimeType: 'image/png', buffer: PNG } })
-  addIncoming('p1', '', NOW - 2000, [{ type: 'image', url: STORAGE_URL }])
-  addIncoming('p2', 'หลังนี้ยังว่างไหม', NOW - 1000)
-  spyModel('หลังนี้ใช่ SPS-TH-1 ไหมครับ')
-  await runFor('p1')
-  assert.equal(sent.length, 0)
-  await runFor('p2')
-  assert.deepEqual(fetched, [STORAGE_URL])
-  assert.ok(seenContents[seenContents.length - 1].parts.some(part => part.inlineData))
-})
-
 // ─── Only a note, no property picked from the list ───────────────────────────
 const TWIN_NOTE = `🏡 บ้านเเฝด 🗺️แยกมาบโป่ง เฟส8-10
 2 ห้องนอน 2 ห้องน้ำ 1 ครัว 2 จอดรถ
@@ -1487,7 +1440,7 @@ test('the first answer in a chat with attached houses shows them as cards, once'
   model([{ text: 'สนใจบ้านแฝดใช่ไหมครับ' }])
   await receive('สนใจบ้านค่ะ')
   assert.equal(sent.length, 2)
-  assert.equal(sent[0].message.text, 'สนใจบ้านแฝดใช่ไหมครับ')
+  assert.equal(sent[0].message.text.split('\n\n').at(-1), 'สนใจบ้านแฝดใช่ไหมครับ')
   const [cards] = carousels()
   const elements = cards.message.attachment.payload.elements
   assert.deepEqual(elements.map(element => element.title), ['บ้านเดี่ยว สวนสวย', 'บ้านแฝด แฝดสุขใจ'])
@@ -1641,7 +1594,7 @@ test('when an attached-house card cannot be sent the text answer stays', async (
   sent.push = item => { count += 1; if (count === 2) throw new Error('cards rejected'); return original(item) }
   await receive('สนใจบ้านค่ะ')
   assert.equal(count, 2)
-  assert.equal(stored[0].text, 'สนใจบ้านแฝดใช่ไหมครับ')
+  assert.equal(stored[0].text.split('\n\n').at(-1), 'สนใจบ้านแฝดใช่ไหมครับ')
   assert.equal(conversation().attachedShownAt, undefined) // not marked as shown, so it is tried again next time
 })
 
@@ -1698,7 +1651,7 @@ test('setting a database property answers the customer who was waiting for it', 
   store.set('messenger_conversations/conv1', { ...conversation(), currentPropertyCode: 'SPS-CD-9', currentPropertyId: 'prop2', currentPropertySetBy: 'admin1', needsProperty: undefined })
   model([{ text: 'คอนโดศรีราชา 1,500,000 บาทครับ' }])
   await requestRetry()
-  assert.equal(sent[0].message.text, 'คอนโดศรีราชา 1,500,000 บาทครับ')
+  assert.equal(sent[0].message.text.split('\n\n').at(-1), 'คอนโดศรีราชา 1,500,000 บาทครับ')
   assert.equal(sent[1].message.attachment.payload.template_type, 'generic')
 })
 
@@ -1724,7 +1677,7 @@ test('questions followed by a picture are still answered (pictures off), by the 
   for (const id of ['q2', 'q3']) store.set(`messenger_conversations/${CID}/messages/${id}`, { ...store.get(`messenger_conversations/${CID}/messages/${id}`), aiHandledAt: 'TS' })
   spyModel('ราคา 2.19 ล้านครับ')
   await requestRetry('rp')
-  assert.equal(sent.length, 1)
+  assert.equal(sent.length, 0, 'the same incoming message has already been answered')
 })
 
 // ─── The AI writes first ─────────────────────────────────────────────────────
@@ -1733,46 +1686,12 @@ const followUpRequest = id => {
   return facebookAiRetry.run(new DocRef(`ai_retry_requests/${id}`).snap(), {})
 }
 
-test('a follow-up carries on from the conversation, once, without pushing house cards', async () => {
-  store.set('messenger_conversations/conv1', {
-    pageId: 'P1', participantId: 'U1', pageName: 'เพจ',
-    staffListings: [{ id: 'h1', type: 'บ้านแฝด', title: 'แยกมาบโป่ง', price: 2190000, priceVisible: true, details: TWIN_NOTE }],
-  })
-  addIncoming('f1', 'สนใจบ้านแฝดครับ ราคาเท่าไหร่', NOW - 40 * 60 * 1000)
-  store.set(`messenger_conversations/${CID}/messages/f2`, { direction: 'outgoing', sentBy: 'ai', text: 'ราคา 2.19 ล้านครับ สนใจนัดดูบ้านไหมครับ', attachments: [], timestamp: new Ts(NOW - 39 * 60 * 1000) })
-  let contents
-  const prompt = await capturePrompt(async () => {
-    modelScript = [async seen => { contents = seen; return [{ text: 'ยังสนใจบ้านแฝดมาบโป่งอยู่ไหมคะ สะดวกมาดูวันไหนคะ' }] }]
-    await followUpRequest('fu1')
-  })
-  assert.equal(sent.length, 1, 'one text message, no cards')
-  assert.match(sent[0].message.text, /สะดวกมาดู/)
-  assert.match(prompt, /ตอนนี้คุณเป็นฝ่ายทักลูกค้าก่อน/)
-  const last = contents.at(-1)
-  assert.equal(last.role, 'user')
-  assert.match(last.parts[0].text, /ข้อความจากระบบ ไม่ใช่ลูกค้า/)
-  assert.match(contents.map(item => item.parts.map(part => part.text || '').join('')).join('\n'), /ราคาเท่าไหร่[\s\S]*2\.19 ล้าน/)
-  assert.equal(stored[0].extra.followUp, true)
-  assert.ok(conversation().lastFollowUpAt)
-
-  // pressed again before the customer writes: nothing more is sent
-  store.set(`messenger_conversations/${CID}/messages/f3`, { direction: 'outgoing', sentBy: 'ai', followUp: true, text: sent[0].message.text, attachments: [], timestamp: new Ts(NOW - 1000) })
-  store.set('messenger_conversations/conv1', { ...conversation(), aiRetryLockUntil: undefined })
+test('a queued AI follow-up is discarded', async () => {
+  waitingMessage('สนใจบ้านค่ะ')
   model([{ text: 'ต้องไม่ถูกส่ง' }])
-  await followUpRequest('fu2')
-  assert.equal(sent.length, 1)
-})
-
-test('a follow-up request answers normally when the customer wrote in the meantime', async () => {
-  addIncoming('g1', 'ขอพิกัดหน่อยครับ', NOW - 1000)
-  let prompt = ''
-  prompt = await capturePrompt(async () => {
-    model([{ text: 'ได้เลยครับ' }])
-    await followUpRequest('fu3')
-  })
-  assert.equal(sent.length, 1)
-  assert.ok(!prompt.includes('ตอนนี้คุณเป็นฝ่ายทักลูกค้าก่อน'))
-  assert.equal(stored[0].extra.followUp, undefined)
+  await followUpRequest('paused')
+  assert.equal(sent.length, 0)
+  assert.equal(modelScript.length, 1)
 })
 
 test('several questions typed in a row are all answered, in a longer message', async () => {
@@ -1854,7 +1773,7 @@ test('the page\'s automatic reply does not stop the AI from answering', async ()
   sent.length = 0
   model([{ text: 'สนใจหลังไหนคะ' }])
   await requestRetry('ri')
-  assert.equal(sent.length, 1)
+  assert.equal(sent.length, 0, 'a staff retry cannot resend the AI reply')
 })
 
 test('the finance knowledge from the settings is in what the AI is told', async () => {
@@ -1878,111 +1797,6 @@ test('a customer from the price-range post is asked the zone, and the post\'s pr
   assert.match(sent[0].message.text, /1\.3-1\.7 ล้าน/)
   assert.equal(conversation().needsHuman, undefined)
 })
-
-// ─── Documents the customer sends ────────────────────────────────────────────
-const PDF_URL = 'https://cdn.fbsbx.com/v/t59/payslip.pdf'
-const PDF_BYTES = Buffer.from('%PDF-1.4 test')
-const DOC_SETTINGS = { enabled: true, documentsEnabled: true }
-
-test('a PDF the customer sends is read together with the text, when documents are switched on', async () => {
-  store.set('messenger_settings/ai', DOC_SETTINGS)
-  const fetched = []
-  _test.setImageFetcher(async (url, maxBytes) => { fetched.push([url, maxBytes]); return { mimeType: 'application/pdf', buffer: PDF_BYTES } })
-  spyModel('ได้รับสลิปแล้วครับ')
-  await receiveWith({ text: 'ส่งสลิปเงินเดือนค่ะ', attachments: [{ type: 'file', url: PDF_URL }] })
-  assert.deepEqual(fetched, [[PDF_URL, 10 * 1024 * 1024]])
-  const last = seenContents.at(-1)
-  assert.equal(last.parts.at(-1).inlineData.mimeType, 'application/pdf')
-  assert.equal(last.parts.at(-1).inlineData.data, PDF_BYTES.toString('base64'))
-  assert.equal(stored[0].extra.aiContext.documents, 1)
-})
-
-test('a PDF on its own is answered, and photographed documents are read too', async () => {
-  store.set('messenger_settings/ai', DOC_SETTINGS) // pictures are not switched on separately
-  _test.setImageFetcher(async url => (url === PDF_URL
-    ? { mimeType: 'application/pdf', buffer: PDF_BYTES }
-    : { mimeType: 'image/jpeg', buffer: PDF_BYTES }))
-  spyModel('ได้รับแล้วครับ')
-  await receiveWith({ attachments: [{ type: 'file', url: PDF_URL }, { type: 'image', url: 'https://firebasestorage.googleapis.com/v0/b/x/o/p?alt=media' }] })
-  assert.equal(sent.length, 1)
-  assert.deepEqual(seenContents.at(-1).parts.slice(1).map(part => part.inlineData.mimeType), ['image/jpeg', 'application/pdf'])
-})
-
-test('with documents switched off a PDF is never fetched and a PDF alone gets no reply', async () => {
-  store.set('messenger_settings/ai', { enabled: true })
-  _test.setImageFetcher(async () => { throw new Error('must not fetch') })
-  spyModel('ส่งให้ทีมงานโดยตรงนะครับ')
-  await receiveWith({ attachments: [{ type: 'file', url: PDF_URL }] })
-  assert.equal(sent.length, 0)
-  await receiveWith({ text: 'ส่งสลิปค่ะ', attachments: [{ type: 'file', url: PDF_URL }] })
-  assert.equal(sent.length, 1)
-  assert.ok(!JSON.stringify(seenContents).includes('inlineData'))
-})
-
-test('a file that is not a PDF, too big, or cannot be fetched is skipped without breaking the reply', async () => {
-  store.set('messenger_settings/ai', { ...DOC_SETTINGS, maxDocumentsPerMessage: 3 })
-  const outcomes = [
-    async () => ({ mimeType: 'application/msword', buffer: PDF_BYTES }),
-    async () => ({ mimeType: 'application/pdf', buffer: Buffer.alloc(11 * 1024 * 1024) }),
-    async () => { throw new Error('boom') },
-  ]
-  let call = 0
-  _test.setImageFetcher(async () => outcomes[call++]())
-  spyModel('ช่วยส่งใหม่เป็น PDF ได้ไหมครับ')
-  await receiveWith({ text: 'ส่งเอกสารค่ะ', attachments: [1, 2, 3].map(n => ({ type: 'file', url: `https://cdn.fbsbx.com/${n}.pdf` })) })
-  assert.equal(call, 3)
-  assert.equal(sent.length, 1)
-  assert.ok(!JSON.stringify(seenContents).includes('inlineData'))
-})
-
-test('what the AI noticed in the documents is saved for the team with numbers masked, and merged over time', async () => {
-  store.set('messenger_settings/ai', DOC_SETTINGS)
-  _test.setImageFetcher(async () => ({ mimeType: 'application/pdf', buffer: PDF_BYTES }))
-  model(
-    [{ functionCall: { name: 'save_document_review', args: {
-      documents: [{ type: 'สลิปเงินเดือน', readable: true, summary: 'ก.ค.-ธ.ค. สุทธิ 42,000 บัตร 1-2345-67890-12-3', issues: ['ขาดเดือน ก.พ.'] }],
-      missing: ['สเตทเมนต์', 'สำเนาบัตร'],
-    } } }],
-    [{ text: 'ได้รับสลิปแล้วครับ ยังขาดสเตทเมนต์กับสำเนาบัตรครับ' }],
-  )
-  await receiveWith({ text: 'ส่งสลิปค่ะ', attachments: [{ type: 'file', url: PDF_URL }] })
-  const review = conversation().documentReview
-  assert.equal(review.documents[0].type, 'สลิปเงินเดือน')
-  assert.ok(!JSON.stringify(review).includes('1-2345-67890-12-3') && !JSON.stringify(review).includes('1234567890123'))
-  assert.match(review.documents[0].summary, /•+0123/)
-  assert.deepEqual(review.missing, ['สเตทเมนต์', 'สำเนาบัตร'])
-
-  model(
-    [{ functionCall: { name: 'save_document_review', args: { documents: [{ type: 'สเตทเมนต์', summary: '6 เดือน' }], missing: ['สำเนาบัตร'] } } }],
-    [{ text: 'ได้รับสเตทเมนต์แล้วครับ' }],
-  )
-  await receiveWith({ text: 'ส่งสเตทเมนต์ค่ะ', attachments: [{ type: 'file', url: PDF_URL }] })
-  const merged = conversation().documentReview
-  assert.deepEqual(merged.documents.map(item => item.type), ['สลิปเงินเดือน', 'สเตทเมนต์'])
-  assert.deepEqual(merged.missing, ['สำเนาบัตร'])
-})
-
-test('an empty document review is refused', async () => {
-  store.set('messenger_settings/ai', DOC_SETTINGS)
-  let answer
-  modelScript = [
-    async () => [{ functionCall: { name: 'save_document_review', args: {} } }],
-    async contents => { answer = contents.at(-1).parts[0].functionResponse.response; return [{ text: 'ครับ' }] },
-  ]
-  await receive('สวัสดี')
-  assert.equal(answer.ok, false)
-  assert.equal(conversation().documentReview, undefined)
-})
-
-test('the document prompt reaches the model only when switched on', async () => {
-  store.set('messenger_settings/ai', DOC_SETTINGS)
-  const on = await capturePrompt(async () => { model([{ text: 'ครับ' }]); await receive('สวัสดี') })
-  assert.match(on, /save_document_review/)
-  store.set('messenger_settings/ai', { enabled: true })
-  const off = await capturePrompt(async () => { model([{ text: 'ครับ' }]); await receive('สวัสดีอีกที') })
-  assert.ok(!off.includes('เอกสารที่ลูกค้าส่งมาในแชท'))
-})
-
 
 // ─── Introductory guide for customers who have not chosen a house ────────────
 const GUIDE_URL = 'https://firebasestorage.googleapis.com/v0/b/sps-property.firebasestorage.app/o/house-guide.png?alt=media&token=guide';
@@ -2216,11 +2030,11 @@ test('a newly assigned house while generating still blocks an explicit guide wit
 test('a new explicit request can show the guide again, but the same customer message is not duplicated', async () => {
   configureGuide();
   model([{ text: 'ภาพตัวอย่างแบบบ้านครับ' }]);
-  const first = await receive('คือผมยังไม่รู้ว่าจะเลือกบ้านแบบไหน');
+  const first = await receive('คือผมยังไม่รู้ว่าจะเลือกบ้านแบบไหน', { at: NOW - 1000 });
   assert.equal(guideImages().length, 1);
   assert.equal(conversation().houseGuideRequestId, first);
   model([{ text: 'ภาพตัวอย่างแบบบ้านครับ' }]);
-  const second = await receive('ยังเลือกบ้านไม่ถูก', { at: NOW + 1000 });
+  const second = await receive('ยังเลือกบ้านไม่ถูก', { at: NOW });
   assert.equal(guideImages().length, 2);
   assert.equal(conversation().houseGuideRequestId, second);
   // Re-delivery of the same incoming event is claimed only once.
@@ -2316,4 +2130,32 @@ test('a source change during generation queues an automatic retry instead of goi
   assert.ok(retry, 'a retry request is queued')
   assert.equal(retry[1].automaticReferral, true)
   assert.equal(retry[1].reason, 'source-changed')
+})
+
+test('a staff retry never sends a response to a 48-hour-old message', async () => {
+  const old = NOW - 48 * 60 * 60 * 1000
+  waitingMessage('ขอราคาหน่อยค่ะ', old)
+  store.set(`messenger_conversations/${CID}`, { ...conversation(), lastInboundAt: new Ts(old) })
+  model([{ text: 'ต้องไม่ถูกส่ง' }])
+  await requestRetry('expired')
+  assert.equal(sent.length, 0)
+  assert.equal(modelScript.length, 1)
+})
+
+test('the AI drops its pending answer when a human replies during generation', async () => {
+  modelScript = [async () => {
+    store.set(`messenger_conversations/${CID}`, { ...conversation(), lastOutboundAt: new Ts(NOW + 1) })
+    return [{ text: 'ต้องไม่ถูกส่ง' }]
+  }]
+  await receive('ขอราคา')
+  assert.equal(sent.length, 0)
+})
+
+test('the AI drops its pending answer when a new customer message arrives during generation', async () => {
+  modelScript = [async () => {
+    addIncoming('new', 'ขอรายละเอียดที่อยู่เพิ่ม', NOW)
+    return [{ text: 'ต้องไม่ถูกส่ง' }]
+  }]
+  await receive('ขอราคา', { at: NOW - 1 })
+  assert.equal(sent.length, 0)
 })

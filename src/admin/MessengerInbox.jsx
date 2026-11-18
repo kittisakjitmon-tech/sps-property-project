@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { getBlob, ref as storageRef } from 'firebase/storage'
+import { adminStorage } from '../lib/firebase'
 import {
   AlertCircle,
   AlertTriangle,
@@ -53,11 +55,34 @@ function PageBadge({ name }) {
 }
 
 function Attachment({ attachment, outgoing }) {
-  if (attachment.type === 'image' && attachment.url) {
+  const [privateFile, setPrivateFile] = useState(null)
+  const path = attachment.storagePath
+  useEffect(() => {
+    if (!path) return
+    let active = true
+    let objectUrl
+    getBlob(storageRef(adminStorage, path), 25 * 1024 * 1024).then(blob => {
+      if (!active) return
+      // Only display media inline. Other attachments download as opaque files.
+      objectUrl = URL.createObjectURL(new Blob([blob], { type: /^(image\/(jpeg|png|gif|webp)|video\/mp4|audio\/(mpeg|mp4|ogg|wav))$/.test(blob.type) ? blob.type : 'application/octet-stream' }))
+      setPrivateFile({ path, url: objectUrl })
+    }).catch(() => {
+      if (active) setPrivateFile({ path, url: null })
+    })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [path])
+  const url = path ? (privateFile?.path === path ? privateFile.url : null) : attachment.url
+  if (!url) {
+    return <span className="text-sm">{path && privateFile?.path !== path ? 'กำลังโหลดไฟล์แนบ…' : 'เปิดไฟล์แนบนี้ไม่ได้'}</span>
+  }
+  if (attachment.type === 'image') {
     return (
-      <a href={attachment.url} target="_blank" rel="noreferrer">
+      <a href={url} target="_blank" rel="noreferrer">
         <img
-          src={attachment.url}
+          src={url}
           alt="รูปภาพในแชท"
           width={256}
           height={256}
@@ -67,15 +92,16 @@ function Attachment({ attachment, outgoing }) {
       </a>
     )
   }
-  if (attachment.type === 'video' && attachment.url) {
-    return <video src={attachment.url} controls className="max-h-64 rounded-xl" />
+  if (attachment.type === 'video') {
+    return <video src={url} controls className="max-h-64 rounded-xl" />
   }
-  if (attachment.type === 'audio' && attachment.url) {
-    return <audio src={attachment.url} controls className="max-w-full" />
+  if (attachment.type === 'audio') {
+    return <audio src={url} controls className="max-w-full" />
   }
   return (
     <a
-      href={attachment.url}
+      href={url}
+      download={path ? 'messenger-attachment' : undefined}
       target="_blank"
       rel="noreferrer"
       className={`flex items-center gap-2 text-sm underline ${outgoing ? 'text-blue-100' : 'text-blue-700'}`}
@@ -132,30 +158,24 @@ export default function MessengerInbox() {
   const aiStatus = selectedConversation?.aiStatus
   const aiStatusText = waitingForAnswer && aiStatus && millis(aiStatus.at) >= millis(selectedConversation.lastInboundAt)
     ? ({
-      'no-text': 'ลูกค้าส่งมาแค่สติกเกอร์หรือรูป และยังไม่ได้เปิดให้ AI อ่านรูป',
+      'no-text': 'AI ตอบเฉพาะข้อความ ทีมงานสามารถเปิดไฟล์แนบและรับช่วงได้',
+      'provider-paused': 'พัก OpenRouter สำหรับแชท Messenger อยู่ กรุณาให้ทีมงานตอบ',
       stale: 'ข้อความเก่าเกิน 10 นาทีตอนที่ AI จะตอบ กด "ให้ AI ตอบที่ค้าง" ได้',
       'human-active': 'ทีมงานเพิ่งตอบเองในแชทนี้ (ภายใน 12 ชั่วโมง) AI จึงไม่แทรก กด "ให้ AI ตอบที่ค้าง" ถ้าต้องการให้ AI ตอบ',
-      'rate-limited': 'AI ตอบแชทนี้ครบจำนวนต่อชั่วโมงแล้ว กด "ให้ AI ตอบที่ค้าง" ได้',
+      'rate-limited': 'AI ตอบแชทนี้ครบจำนวนต่อชั่วโมงแล้ว ทีมงานรับช่วงตอบได้',
       'source-changed': 'ต้นทางโฆษณาเปลี่ยนระหว่างที่ AI กำลังตอบ AI จะตอบใหม่อีกครั้ง',
     }[aiStatus.reason] || (aiStatus.result === 'failed' ? `AI ขัดข้องชั่วคราว (ขั้นตอน ${aiStatus.reason}) กด "ให้ AI ตอบที่ค้าง" เพื่อลองใหม่` : null))
     : null
 
-  // One AI button: answer the customer's waiting message, or, when nothing is waiting, write
-  // first from the conversation so far (a follow-up). Why it cannot be used now, or null.
-  const followedUpAlready = millis(selectedConversation?.lastFollowUpAt) > millis(selectedConversation?.lastInboundAt)
   const askAiBlocked = !botSettings.enabled
-    ? 'AI ถูกปิดทั้งระบบอยู่ เปิดสวิตช์ "AI ตอบอัตโนมัติ" ก่อน'
+    ? 'AI ถูกปิดทั้งระบบอยู่'
     : selectedConversation?.botPaused === true
-      ? 'AI หยุดตอบแชทนี้อยู่ กด "AI หยุด · เปิดต่อ" ก่อน'
-      : !millis(selectedConversation?.lastInboundAt)
-        ? 'ลูกค้ายังไม่เคยทักมาในแชทนี้'
-        : waitingForAnswer
-          ? null
-          : outsideWindow
-            ? 'ลูกค้าทักมาล่าสุดเกิน 24 ชั่วโมง Facebook ไม่ให้เพจทักไปก่อน'
-            : followedUpAlready
-              ? 'AI ทักลูกค้าไปแล้ว รอให้ลูกค้าตอบก่อน'
-              : null
+      ? 'AI หยุดตอบแชทนี้อยู่'
+      : outsideWindow
+        ? 'รอให้ลูกค้าทักมาใหม่ภายในกรอบ 24 ชั่วโมงของ Messenger'
+        : !waitingForAnswer
+          ? 'ยังไม่มีข้อความลูกค้าที่รอคำตอบ'
+          : null
   const error = actionError || listError || messagesError
 
   const pageNames = useMemo(() => {
@@ -371,6 +391,7 @@ export default function MessengerInbox() {
     const why = {
       paused: 'บันทึกแล้ว แต่ AI หยุดตอบแชทนี้อยู่ กด "เปิดต่อ" ที่ปุ่ม AI ด้านบน แล้วกด "ให้ AI ตอบข้อความที่ค้าง"',
       disabled: 'บันทึกแล้ว แต่ AI ถูกปิดทั้งระบบอยู่ เปิดสวิตช์ "AI ตอบอัตโนมัติ" ก่อน',
+      'outside-window': 'บันทึกแล้ว รอให้ลูกค้าทักมาใหม่ก่อนส่งข้อความผ่าน Messenger',
       'nothing-waiting': 'บันทึกแล้ว ลูกค้ายังไม่มีข้อความที่รอคำตอบ AI จะใช้ข้อมูลนี้ตอบข้อความถัดไปของลูกค้า',
       error: 'บันทึกแล้ว แต่สั่งให้ AI ตอบไม่สำเร็จ กด "ให้ AI ตอบข้อความที่ค้าง" อีกครั้ง',
     }[result?.notAnswering]
@@ -384,14 +405,12 @@ export default function MessengerInbox() {
 
   async function askAiToReply() {
     if (!selectedId) return
-    if (!waitingForAnswer && !window.confirm('ลูกค้ายังไม่ได้ตอบ ให้ AI พิมพ์ทักลูกค้าต่อจากบทสนทนาที่ผ่านมา 1 ข้อความ?')) return
+    if (askAiBlocked) return
     setBotBusy(true)
     setActionError('')
     try {
-      const result = await callApi({ action: 'askAiToReply', conversationId: selectedId })
-      showNotice(result.mode === 'follow-up'
-        ? 'ส่งคำขอแล้ว AI กำลังพิมพ์ทักลูกค้าต่อจากบทสนทนา (ใช้เวลาไม่กี่วินาที)'
-        : 'ส่งคำขอแล้ว AI กำลังตอบข้อความที่ค้างอยู่ของลูกค้า (ใช้เวลาไม่กี่วินาที)')
+      await callApi({ action: 'askAiToReply', conversationId: selectedId })
+      showNotice('ส่งคำขอให้ AI ตอบข้อความที่ค้างแล้ว')
     } catch (askError) {
       setActionError(askError.message || 'ให้ AI ตอบไม่สำเร็จ')
     } finally {
@@ -651,11 +670,11 @@ export default function MessengerInbox() {
                   type="button"
                   onClick={askAiToReply}
                   disabled={botBusy || Boolean(askAiBlocked)}
-                  title={askAiBlocked || (waitingForAnswer ? 'ให้ AI ตอบข้อความของลูกค้าที่ยังไม่มีใครตอบ' : 'ให้ AI พิมพ์ทักลูกค้าต่อจากบทสนทนาที่ผ่านมา (ทักได้ครั้งเดียวจนกว่าลูกค้าจะตอบ)')}
+                  title={askAiBlocked || 'ให้ AI ตอบข้อความของลูกค้าที่ยังไม่มีใครตอบ'}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-800 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Sparkles className="h-4 w-4" aria-hidden="true" />
-                  <span className="hidden sm:inline">{waitingForAnswer ? 'ให้ AI ตอบที่ค้าง' : 'ให้ AI ทักต่อ'}</span>
+                  <span className="hidden sm:inline">ให้ AI ตอบที่ค้าง</span>
                 </button>
                 {isSuperAdmin() && (
                   <button

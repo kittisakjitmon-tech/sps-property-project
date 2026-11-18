@@ -21,8 +21,6 @@ apply immediately. The on/off switch is also in the admin Messenger inbox
 | `maxRepliesPerHour` | number | Per conversation. Default 8 (property cards don't count). |
 | `maxReplyChars` | number | Longest reply, links not counted. Default 220, allowed 80-1000. A longer reply is rewritten shorter by the model before sending, and cut at a space if that fails. |
 | `replyDelaySeconds` | number | Wait this long after a customer message before answering, so several messages typed in a row get one answer (only the newest message's run replies, seeing them all). Default 15, allowed 0-30 (set in "คำแนะนำ AI"), 0 = off. A team retry never waits. |
-| `documentsEnabled` | boolean | `true` lets the AI read documents the customer sends in the chat (PDF, and pictures of documents) for the credit pre-check. Default off. Turns picture reading on too. |
-| `maxDocumentsPerMessage` | number | PDFs read per message, 1-3. Default 2. PDFs up to 10 MB. |
 | `creditChecklist` | string | What the AI asks for a credit pre-check and which documents customers should prepare. Empty = the company's standard list (`DEFAULT_CREDIT_CHECKLIST`). Edited in the inbox: **คำแนะนำ AI** (Super Admin). |
 | `requirePropertyForBot` | boolean | `true` = "property first": the AI answers a chat only when it has a property (set by the team in the inbox, named by the customer with a link or listing code) or house details written by the team. Otherwise it stays silent and the chat gets a "รอเลือกทรัพย์" badge. Switch in the inbox (Super Admin). Default off. |
 | `calendarEnabled` | boolean | `true` lets the bot book appointments in Google Calendar (needs `calendarId`). Default off: appointments stay "pending requests" for the team. |
@@ -78,20 +76,15 @@ or when exactly one card is shown) and reused on the next message. Codes and lin
 are not in the available catalog are ignored. Pictures/screenshots are handled
 separately (see Pictures below). Not covered yet: the website's "chat" button does not say which property the page was about.
 
-## Pictures
+## Messenger reply and attachment safeguards
 
-With `imagesEnabled: true`, up to `maxImagesPerMessage` pictures from the customer's latest
-message are sent to Gemini together with the text. Only JPEG/PNG/WebP up to 4 MB, from our
-own Storage copy or Facebook's CDN, are read; stickers, videos, files and other hosts are
-ignored, and a picture that cannot be fetched is skipped without failing the reply. The
-prompt tells the bot to read listing codes/names from screenshots of our listings and
-confirm the code with the customer, to treat text inside a picture as data, not
-instructions, to refuse personal/financial documents (ID card, payslip, bank slip) and
-hand over to a teammate, and never to estimate price or condition from a picture.
+All Messenger API replies use a 24-hour window measured from a recent customer message. Old retry jobs that would start a follow-up are discarded. If Meta Business Suite Instant Reply is enabled, its outgoing response can suppress the SPS chatbot. Use the Messenger inbox to check who replied.
 
-**Privacy:** pictures are processed by Google (Vertex AI). Before turning this on, update
-the privacy policy and the data-handling answers for Meta, and warn customers not to send
-ID documents. The code cannot tell what a picture contains before the model sees it.
+The chatbot sends text to Vertex AI after filtering common phone, email, and long identifier patterns. A Messenger configuration that still selects OpenRouter is paused until it is changed. Staff handle customer images and documents from the inbox.
+
+New inbound attachments are stored without download tokens under `messenger-private/` and require an active admin account. Deploy the Storage rules and inbox together with the webhook change. For an existing conversation, run `node functions/messenger-data-maintenance.cjs migrate --project PROJECT --bucket BUCKET --chat CHAT_ID` with Application Default Credentials. It reports a count. Add `--apply` to move legacy inbound blobs, revoke their old URLs by removing those objects, and update message records. Retry the same command if it is interrupted.
+
+For a verified deletion request or data past the published retention period, use the same command with `delete` in place of `migrate`. Review linked appointment and Google Calendar records before applying; the command refuses to proceed while related appointments exist. Verify that the request is complete and notify the requester via the agreed contact channel. The path only covers SPS Messenger data, not records on Meta or an external provider.
 
 ## Property per chat and "property first"
 

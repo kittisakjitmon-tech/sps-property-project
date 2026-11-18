@@ -96,11 +96,64 @@ test('describeGraphError explains the 24-hour window in Thai', () => {
   assert.match(_private.describeGraphError(error), /24 ชั่วโมง/)
 })
 
-test('an echo within seconds of the customer\'s message is the page\'s automatic reply', () => {
-  const { isAutomaticReply } = _private
-  assert.equal(isAutomaticReply({ timestamp: 1_002_000, lastInboundAt: 1_000_000 }), true) // 2 s: Instant Reply
-  assert.equal(isAutomaticReply({ timestamp: 1_010_000, lastInboundAt: 1_000_000 }), true)
-  assert.equal(isAutomaticReply({ timestamp: 1_045_000, lastInboundAt: 1_000_000 }), false) // 45 s: a person typing
-  assert.equal(isAutomaticReply({ timestamp: 1_000_000, lastInboundAt: 0 }), false) // the customer never wrote
-  assert.equal(isAutomaticReply({ timestamp: 999_000, lastInboundAt: 1_000_000 }), false) // before the message
+
+test('the response window closes at 24 hours, and unknown or future timestamps fail closed', () => {
+  const { isMessagingWindowOpen } = require('./facebook-messaging-window.cjs')
+  const now = 100_000_000
+  const day = 86_400_000
+  assert.equal(isMessagingWindowOpen({ toMillis: () => now - day + 1 }, now), true)
+  assert.equal(isMessagingWindowOpen(now - day, now), false)
+  assert.equal(isMessagingWindowOpen(now - day - 1, now), false)
+  assert.equal(isMessagingWindowOpen(undefined, now), false)
+  assert.equal(isMessagingWindowOpen(now + 1, now), false)
+})
+
+test('rejecting a permissions error should not label it a 24-hour window error', () => {
+  const error = { response: { data: { error: { code: 10, message: 'permission required' } } } }
+  assert.match(_private.describeGraphError(error), /permission required/)
+})
+
+test('deletion requires an explicit write and removes scoped media, retry jobs, and message data', async () => {
+  const { deleteConversation } = require('./messenger-data-maintenance.cjs')
+  const chatId = 'a'.repeat(64)
+  const deleted = []
+  let linked = true
+  const thread = {
+    get: async () => ({ exists: true }),
+    update: async fields => { assert.equal(fields.botPaused, true) },
+  }
+  const db = {
+    collection: name => ({
+      doc: id => {
+        assert.equal(id, chatId)
+        return thread
+      },
+      where: (_field, _op, id) => {
+        assert.equal(id, chatId)
+        return {
+          limit: () => ({ get: async () => ({ empty: !linked }) }),
+          stream: async function* () {
+            yield { ref: { delete: async () => { deleted.push(name) } } }
+          },
+        }
+      },
+    }),
+    recursiveDelete: async ref => {
+      assert.equal(ref, thread)
+      deleted.push('conversation')
+    },
+  }
+  const bucket = {
+    deleteFiles: async ({ prefix }) => { deleted.push(prefix) },
+    file: path => ({ delete: async () => { deleted.push(path) } }),
+  }
+  await assert.rejects(deleteConversation(db, bucket, chatId, false), /linked appointment/)
+  linked = false
+  await deleteConversation(db, bucket, chatId, false)
+  assert.deepEqual(deleted, [])
+  await deleteConversation(db, bucket, chatId, true)
+  assert.deepEqual(deleted, [
+    `messenger-private/${chatId}/`, `messenger/${chatId}/`, `messenger/avatars/${chatId}.jpg`,
+    'ai_retry_requests', 'conversation',
+  ])
 })

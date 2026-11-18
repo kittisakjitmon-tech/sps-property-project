@@ -1,8 +1,8 @@
 const functions = require('firebase-functions')
 const { randomUUID } = require('node:crypto')
 const admin = require('firebase-admin')
-const axios = require('axios')
 const { referralNeedsProperty, referralContext } = require('./facebook-referral.cjs')
+const { isMessagingWindowOpen, toMillisValue } = require('./facebook-messaging-window.cjs')
 const calendarRules = require('./facebook-ai-calendar.cjs')
 const { createGoogleCalendarClient } = require('./google-calendar')
 const { VertexAI } = require('@google-cloud/vertexai')
@@ -41,24 +41,15 @@ const {
   hasNewerCustomerMessage,
   unansweredCustomerMessages,
   historyToContents,
-  imageSettings,
-  documentSettings,
-  pickDocumentAttachments,
-  sanitizeDocumentReview,
-  mergeDocumentReview,
-  DOCUMENT_MIME_TYPES,
-  pickImageAttachments,
-  withImages,
-  IMAGE_MIME_TYPES,
+  redactMessengerText,
+  extractContacts,
   buildSystemPrompt,
-  withFollowUpCue,
-  FOLLOW_UP_CUE,
   runConversation,
 } = require('./facebook-ai-core.cjs')
-const { createOpenRouterGenerate } = require('./facebook-ai-openrouter')
 const {
   CONVERSATIONS,
   FACEBOOK_SECRETS,
+  SEND_TIMEOUT_MS,
   sendFacebookMessage,
   storeMessengerMessage,
 } = require('./facebook-messenger')
@@ -67,10 +58,8 @@ const {
 //   messenger_settings/ai = {
 //     enabled: true,             // OFF unless exactly true
 //     model: '...',              // Gemini model id
-//     provider: 'vertex' | 'openrouter',   // who answers (default vertex)
+//     provider: 'vertex',      // Messenger automatic replies currently use Vertex only
 //     location: 'global',        // Vertex AI region (vertex only)
-//     openrouterModel: '...',    // pin a free OpenRouter model (optional; otherwise picked automatically)
-//     openrouterDataCollection: 'deny', // only use providers that don't keep prompts (may leave no free model)
 //     particle: 'ครับ' | 'ค่ะ',   // how the bot ends sentences
 //     extraInstructions: '...',  // tone / brand notes added to the prompt
 //     maxRepliesPerHour: 8,
@@ -209,20 +198,18 @@ async function loadRecentMessages(conversationRef) {
       sentBy: data.sentBy || null,
       kind: data.kind || null,
       timestamp: data.timestamp?.toMillis?.() || 0,
-      followUp: data.followUp === true,
       automated: data.automated === true,
     }
   })
 }
 
-function createGenerate({ settings, systemInstruction, info }) {
-  if (settings.provider === 'openrouter') return createOpenRouterGenerate({ settings, systemInstruction, info })
+function createGenerate({ settings, systemInstruction }) {
   const projectId = process.env.GCLOUD_PROJECT || admin.app().options.projectId
   const vertex = new VertexAI(vertexClientOptions(settings, projectId, DEFAULT_LOCATION))
   const model = vertex.getGenerativeModel({
     model: settings.model || DEFAULT_MODEL,
     systemInstruction: { role: 'system', parts: [{ text: systemInstruction }] },
-    tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+    tools: [{ functionDeclarations: TOOL_DECLARATIONS.filter(tool => tool.name !== 'save_document_review') }],
     // Gemini 2.5 counts its "thinking" against maxOutputTokens, so a small budget can leave
     // nothing for the answer. Reply length is enforced in code (replyCharLimit), not here.
     generationConfig: { temperature: 0.6, maxOutputTokens: OUTPUT_TOKENS },
@@ -241,22 +228,16 @@ function createGenerate({ settings, systemInstruction, info }) {
 // Asks the model to rewrite a too-long reply; falls back to a plain cut if that fails.
 async function shortenReply(settings, text, maxChars) {
   try {
-    const request = buildShortenRequest(text, maxChars, settings.particle)
-    let parts
-    if (settings.provider === 'openrouter') {
-      const generate = createOpenRouterGenerate({ settings, systemInstruction: request.systemInstruction, withTools: false })
-      parts = await generate(request.contents)
-    } else {
-      const projectId = process.env.GCLOUD_PROJECT || admin.app().options.projectId
-      const vertex = new VertexAI(vertexClientOptions(settings, projectId, DEFAULT_LOCATION))
-      const model = vertex.getGenerativeModel({
-        model: settings.model || DEFAULT_MODEL,
-        systemInstruction: { role: 'system', parts: [{ text: request.systemInstruction }] },
-        generationConfig: { temperature: 0.3, maxOutputTokens: OUTPUT_TOKENS },
-      })
-      const result = await model.generateContent({ contents: request.contents })
-      parts = result.response?.candidates?.[0]?.content?.parts || []
-    }
+    const request = buildShortenRequest(redactMessengerText(text), maxChars, settings.particle)
+    const projectId = process.env.GCLOUD_PROJECT || admin.app().options.projectId
+    const vertex = new VertexAI(vertexClientOptions(settings, projectId, DEFAULT_LOCATION))
+    const model = vertex.getGenerativeModel({
+      model: settings.model || DEFAULT_MODEL,
+      systemInstruction: { role: 'system', parts: [{ text: request.systemInstruction }] },
+      generationConfig: { temperature: 0.3, maxOutputTokens: OUTPUT_TOKENS },
+    })
+    const result = await model.generateContent({ contents: request.contents })
+    const parts = result.response?.candidates?.[0]?.content?.parts || []
     const shorter = cleanReplyText(parts.map(part => part.text || '').join(''))
     if (shorter && !isTooLong(shorter, maxChars * 1.3)) return shorter
   } catch (error) {
@@ -337,50 +318,9 @@ const REASON_TEXT = {
   busy: 'เวลานั้นไม่ว่างแล้ว',
 }
 
-// Fetch one picture for the model. Tests replace this so nothing touches the network.
-let imageFetcher = async (url, maxBytes) => {
-  const response = await axios.get(url, {
-    responseType: 'arraybuffer',
-    timeout: 10000,
-    maxContentLength: maxBytes,
-    maxBodyLength: maxBytes,
-  })
-  return {
-    mimeType: String(response.headers['content-type'] || '').split(';')[0].trim().toLowerCase(),
-    buffer: Buffer.from(response.data),
-  }
-}
-
-// Pictures the model can read. One that cannot be fetched, is too big or is not a
-// picture is skipped: the reply must never fail because of an image.
-async function loadImageParts(urls, maxBytes, logContext, { allowDocuments = false } = {}) {
-  const accepted = allowDocuments ? [...IMAGE_MIME_TYPES, ...DOCUMENT_MIME_TYPES] : IMAGE_MIME_TYPES
-  const parts = []
-  for (const url of urls) {
-    try {
-      const { mimeType, buffer } = await imageFetcher(url, maxBytes)
-      if (!accepted.includes(mimeType) || !buffer.length || buffer.length > maxBytes) {
-        functions.logger.warn('AI image skipped', { ...logContext, mimeType, bytes: buffer.length })
-        continue
-      }
-      parts.push({ mimeType, data: buffer.toString('base64') })
-    } catch (error) {
-      functions.logger.warn('AI image failed', { ...logContext, reason: error.message })
-    }
-  }
-  return parts
-}
-
-// The whole answer to a customer's message. Used for a new message (the Firestore trigger) and
-// when the team asks the AI to answer what is still waiting (retry), for example after adding
-// the house information the AI was waiting for. A retry skips the "too old", "a person answered
-// recently" and hourly-limit rules, because the team asked for it, but never answers a chat
-// that is already answered.
-// With followUp (only with retry), when the customer has not written since the last reply the AI
-// writes first: one message that carries on from the conversation. If the customer has written
-// in the meantime, it is an ordinary answer.
-async function answerCustomer({ conversationId, message, messageRef, retry = false, followUp = false, automaticReferral = false }) {
+async function answerCustomer({ conversationId, message, messageRef, retry = false, automaticReferral = false }) {
   if (message?.direction !== 'incoming') return null
+  if (!isMessagingWindowOpen(message.timestamp)) return null
 
   const db = admin.firestore()
   const FieldValue = admin.firestore.FieldValue
@@ -393,6 +333,11 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
   try {
     const settings = (await db.doc(SETTINGS_DOC).get()).data() || {}
     if (settings.enabled !== true) return null
+    if (settings.provider === 'openrouter') {
+      await noteAiStatus(conversationRef, { result: 'skipped', reason: 'provider-paused' })
+      return null
+    }
+    if (retry && (await messageRef.get()).get('aiSendAttemptedAt')) return null
 
     stage = 'claim'
     if (!retry && !(await claimMessage(messageRef))) return null
@@ -412,17 +357,12 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
       return null
     }
 
-    const imageCfg = imageSettings(settings)
     const calendarCfg = calendarRules.calendarSettings(settings)
     let calendarClientInstance = null
     const calendarClient = () => {
       calendarClientInstance = calendarClientInstance || calendarClientFactory(calendarCfg, process.env.GCLOUD_PROJECT || admin.app().options.projectId)
       return calendarClientInstance
     }
-    const documentCfg = documentSettings(settings)
-    // Reading documents means reading pictures of them too (a photographed payslip).
-    const readPictures = imageCfg.enabled || documentCfg.enabled
-
     // "Start testing again" hides everything before the reset: the AI does not see it.
     const resetAtMs = conversation.contextResetAt?.toMillis?.() || 0
     const recent = (await loadRecentMessages(conversationRef)).filter(item => item.timestamp >= resetAtMs)
@@ -434,21 +374,10 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
     }
     // The page's automatic reply (Instant Reply) does not count as having answered the customer.
     const newest = [...recent].filter(item => !item.automated).sort((first, second) => second.timestamp - first.timestamp)[0]
-    const followingUp = retry && followUp && newest?.direction === 'outgoing'
-    if (followingUp) {
-      logContext.followUp = true
-      // One nudge until the customer writes again (a second press, or two presses at once).
-      if (newest.followUp) {
-        functions.logger.info('AI follow-up skipped', { ...logContext, reason: 'already-followed-up' })
-        return null
-      }
-    }
-    // Pictures from every message the customer sent since the last reply, not only this one.
     const waiting = unansweredCustomerMessages(recent)
-    const burstAttachments = (waiting.length ? waiting : [message]).flatMap(item => item.attachments || [])
-    const incomingImages = readPictures && !followingUp ? pickImageAttachments(burstAttachments, imageCfg.maxImages) : []
-    const incomingDocuments = documentCfg.enabled && !followingUp ? pickDocumentAttachments(burstAttachments, documentCfg.maxDocuments) : []
-    if (retry && !followingUp && (!newest || newest.direction !== 'incoming')) {
+    const { phones, emails } = extractContacts(waiting.map(item => item.text).join('\n'))
+    const appointmentPhone = phones.length === 1 ? phones[0] : undefined
+    if (retry && (!newest || newest.direction !== 'incoming')) {
       functions.logger.info('AI retry skipped', { ...logContext, reason: 'already-answered' })
       return null
     }
@@ -457,10 +386,9 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
       conversation: { ...conversation, botResumedAtMs: conversation.botResumedAt?.toMillis?.() || 0 },
       // Every message the customer sent since the last reply counts: questions followed by a
       // picture (which the AI may not be able to read) must still be answered.
-      text: followingUp ? FOLLOW_UP_CUE : [...waiting.map(item => item.text || ''), message.text || ''].join('\n'),
+      text: [...waiting.map(item => item.text || ''), message.text || ''].join('\n'),
       timestamp: message.timestamp?.toMillis?.() || Date.now(),
       recentMessages: recent,
-      hasImages: incomingImages.length + incomingDocuments.length > 0,
       override: retry && !automaticReferral,
     })
     if (!decision.reply) {
@@ -485,7 +413,7 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
     const guideAskIndex = burstTexts.findLastIndex(asksForHouseGuide)
     const movedOnToThisHouse = guideAskIndex >= 0
       && burstTexts.slice(guideAskIndex + 1).some(text => /(?:หลัง|บ้าน)\s*นี้/.test(text))
-    const explicitGuideRequest = Boolean(guideImageUrl && !followingUp && guideAskIndex >= 0 && !movedOnToThisHouse
+    const explicitGuideRequest = Boolean(guideImageUrl && guideAskIndex >= 0 && !movedOnToThisHouse
       && burstTexts.every(text => extractPropertyMentions(text, catalog).length === 0))
 
     // Everything the model may reference in this reply.
@@ -526,18 +454,16 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
     let lastSearchCodes = []
     const cardCodes = []
     let handoffReason = null
-    const servedBy = {}
     let appointmentRequested = false
     const contactUpdates = {}
     let loanRecord = null // set when estimate_loan ran in this reply
     let creditProfileUpdate = {} // what the customer said about their finances this reply
-    let documentReviewUpdate = null // what the AI noticed in the documents this reply
     const staffImages = (Array.isArray(conversation.staffImages) ? conversation.staffImages : [])
       .filter(image => typeof image?.url === 'string' && teamDataIsCurrent(image.addedAt))
     let houseImagesToSend = []
     const guideShownBefore = (conversation.houseGuideSentAt?.toMillis?.() || 0) > resetAtMs
       || recent.some(item => item.direction === 'outgoing' && item.kind === 'house-guide')
-    const houseGuideAvailable = Boolean(guideImageUrl && !followingUp && ((!focus.length && !hasTeamInfo && !guideShownBefore) || explicitGuideRequest))
+    const houseGuideAvailable = Boolean(guideImageUrl && ((!focus.length && !hasTeamInfo && !guideShownBefore) || explicitGuideRequest))
     let houseGuideQueued = houseGuideAvailable && explicitGuideRequest
     let houseGuideSent = false
 
@@ -643,7 +569,11 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
         return { ok: cardCodes.length > 0, queued: cardCodes.length }
       },
       save_customer_info: args => {
-        const info = sanitizeCustomerInfo(args)
+        const info = sanitizeCustomerInfo({
+          ...args,
+          phone: args.phone === '[เบอร์โทร]' ? appointmentPhone : args.phone,
+          email: args.email === '[อีเมล]' && emails.length === 1 ? emails[0] : args.email,
+        })
         const existing = conversation.contact || {}
         const saved = []
         for (const [key, value] of Object.entries(info)) {
@@ -688,7 +618,10 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
         }
       },
       request_appointment: async args => {
-        const result = validateAppointment(args, { today: today.iso, knownCodes: catalogByCode })
+        const result = validateAppointment({
+          ...args,
+          phone: args.phone === '[เบอร์โทร]' ? appointmentPhone : args.phone,
+        }, { today: today.iso, knownCodes: catalogByCode })
         if (!result.ok) return { ok: false, error: result.error }
 
         // The request that existed before the calendar: a pending appointment for a person to confirm.
@@ -864,12 +797,6 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
         creditProfileUpdate = { ...creditProfileUpdate, ...profile }
         return { ok: true, saved: Object.keys(profile) }
       },
-      save_document_review: args => {
-        const review = sanitizeDocumentReview(args)
-        if (!Object.keys(review).length) return { ok: false, error: 'ไม่มีข้อมูลที่ใช้ได้ ใส่ชนิดเอกสาร ข้อสังเกต หรือเอกสารที่ยังขาด' }
-        documentReviewUpdate = documentReviewUpdate ? mergeDocumentReview(documentReviewUpdate, review) : review
-        return { ok: true, saved: Object.keys(review) }
-      },
       send_house_images: args => {
         if (explicitGuideRequest) return guideInsteadOfHouse()
         const wantedId = typeof args?.listingId === 'string' ? args.listingId.trim() : ''
@@ -900,16 +827,9 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
       },
     }
 
-    stage = 'images'
-    const pictureParts = incomingImages.length ? await loadImageParts(incomingImages, imageCfg.maxBytes, logContext) : []
-    const documentParts = incomingDocuments.length
-      ? await loadImageParts(incomingDocuments, documentCfg.maxBytes, logContext, { allowDocuments: true })
-      : []
-    const imageParts = [...pictureParts, ...documentParts]
-
     stage = 'gemini'
     // Several questions typed in a row are answered together, so the reply may be longer.
-    const maxChars = replyCharLimit(settings, followingUp ? 1 : countQuestions(waiting))
+    const maxChars = replyCharLimit(settings, countQuestions(waiting))
     const systemInstruction = buildSystemPrompt({
       isFirstReply,
       maxChars,
@@ -918,14 +838,11 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
       faq,
       today,
       focus,
-      imagesEnabled: readPictures,
-      documentsEnabled: documentCfg.enabled,
       houseGuideAvailable,
       houseGuideRequested: explicitGuideRequest && houseGuideAvailable,
       staffNote: explicitGuideRequest ? '' : staffNote,
       staffListings: explicitGuideRequest ? [] : staffListings,
       attachedProperty: !explicitGuideRequest && attachedProperties.length > 0,
-      followUp: followingUp,
       creditChecklist: settings.creditChecklist,
       financeKnowledge: settings.financeKnowledge,
       openingGuide: settings.openingGuide,
@@ -933,8 +850,8 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
       calendar: calendarCfg.enabled ? { scheduleText: calendarRules.describeSchedule(calendarCfg) } : null,
     })
     const conversationResult = await runConversation({
-      generate: createGenerate({ settings, systemInstruction, info: servedBy }),
-      contents: followingUp ? withFollowUpCue(historyToContents(contextRecent)) : withImages(historyToContents(contextRecent), imageParts),
+      generate: createGenerate({ settings, systemInstruction: redactMessengerText(systemInstruction) }),
+      contents: historyToContents(contextRecent.map(item => ({ ...item, text: redactMessengerText(item.text) }))),
       handlers,
     })
 
@@ -1008,7 +925,34 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
       }
       return null
     }
-    const sent = await sendFacebookMessage(conversation.pageId, conversation.participantId, { text })
+    const sentIds = new Set()
+    const canStillReply = thread => thread.botPaused !== true
+      && referralContext(thread) === referralContext(conversation)
+      && toMillisValue(thread.lastInboundAt) <= messageTimestamp
+      && toMillisValue(thread.manualReplyStartedAt) < Math.max(messageTimestamp, Date.now() - SEND_TIMEOUT_MS)
+      && (toMillisValue(thread.lastOutboundAt) < messageTimestamp || sentIds.has(thread.lastOutboundMessageId))
+    const latest = await loadRecentMessages(conversationRef)
+    if (hasNewerCustomerMessage(latest, { id: messageRef.id, timestamp: messageTimestamp })
+      || latest.some(item => item.direction === 'outgoing' && !item.automated && item.timestamp >= messageTimestamp)) return null
+    const claimed = await db.runTransaction(async transaction => {
+      const thread = (await transaction.get(conversationRef)).data()
+      const inbound = await transaction.get(messageRef)
+      if (!thread || !canStillReply(thread) || !inbound.exists || inbound.get('aiSendAttemptedAt')) return false
+      // If the request times out, Meta may already have accepted it. Never resend blindly.
+      transaction.update(messageRef, { aiSendAttemptedAt: FieldValue.serverTimestamp() })
+      return true
+    })
+    if (!claimed) return null
+    const sendReply = async payload => {
+      const result = await sendFacebookMessage(conversation.pageId, conversation.participantId, payload, conversationId, canStillReply)
+      sentIds.add(result.message_id)
+      return result
+    }
+    if (isFirstReply && !/ผู้ช่วย\s*AI|ระบบตอบอัตโนมัติ/i.test(text)) {
+      const prefix = 'ผู้ช่วย AI ของ SPS Property · ขอคุยกับทีมงานได้\n\n'
+      text = prefix + hardTrim(text, maxChars - prefix.length)
+    }
+    const sent = await sendReply({ text })
     replied = true
     stage = 'store'
     await storeMessengerMessage({
@@ -1024,13 +968,11 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
       // What this answer was based on, so the team can see whether the AI had the house
       // information (shown under the AI message in the inbox).
       extra: {
-        ...(followingUp ? { followUp: true } : {}),
         aiContext: {
           properties: [...new Set(focus.map(property => property.code))],
           listings: staffListings.length,
           note: Boolean(staffNote),
           pictures: staffImages.length + staffListings.reduce((total, item) => total + (Array.isArray(item.images) ? item.images.length : 0), 0),
-          documents: documentParts.length,
           tools: [...new Set((toolCalls || []).map(call => call.name))],
         },
       },
@@ -1046,7 +988,7 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
         stage = 'house-guide'
         claimed = await claimHouseGuide(conversationRef, resetAtMs, token, explicitGuideRequest ? houseGuideContext(conversation) : null, explicitGuideRequest ? messageRef?.id : null)
         if (claimed) {
-          const guide = await sendFacebookMessage(conversation.pageId, conversation.participantId, {
+          const guide = await sendReply({
             attachment: { type: 'image', payload: { url: guideImageUrl, is_reusable: true } },
           })
           houseGuideSent = true
@@ -1084,7 +1026,7 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
     const shown = new Set(cardCodes)
     let attachedSent = false
     // A follow-up is one short message: the attached houses are not pushed with it.
-    if (hasAttached && !blockedByGuard && !followingUp) {
+    if (hasAttached && !blockedByGuard) {
       const shownBefore = (conversation.attachedShownAt?.toMillis?.() || 0) > resetAtMs
       if (!attachedToSend && !shownBefore) attachedToSend = { properties: attachedProperties, listings: staffListings }
     }
@@ -1093,7 +1035,7 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
         stage = 'attached-houses'
         const elements = buildAttachedElements(attachedToSend)
         if (elements.length) {
-          const carousel = await sendFacebookMessage(conversation.pageId, conversation.participantId, buildCarouselMessage(elements))
+          const carousel = await sendReply(buildCarouselMessage(elements))
           const names = [
             ...attachedToSend.properties.map(property => property.code),
             ...attachedToSend.listings.map(listing => [listing.type, listing.title].filter(Boolean).join(' ') || 'บ้าน'),
@@ -1121,11 +1063,7 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
       try {
         stage = 'cards'
         const properties = cardCodes.map(code => catalogByCode.get(code)).filter(Boolean)
-        const cards = await sendFacebookMessage(
-          conversation.pageId,
-          conversation.participantId,
-          buildCarouselMessage(buildCardElements(properties)),
-        )
+        const cards = await sendReply(buildCarouselMessage(buildCardElements(properties)))
         await storeMessengerMessage({
           pageId: conversation.pageId,
           pageName: conversation.pageName,
@@ -1148,7 +1086,7 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
       stage = 'house-images'
       for (const image of houseImagesToSend) {
         try {
-          const result = await sendFacebookMessage(conversation.pageId, conversation.participantId, {
+          const result = await sendReply({
             attachment: { type: 'image', payload: { url: image.url, is_reusable: false } },
           })
           await storeMessengerMessage({
@@ -1176,7 +1114,6 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
     if (shown.size) update.shownCodes = FieldValue.arrayUnion(...shown)
     if (attachedSent) update.attachedShownAt = FieldValue.serverTimestamp()
     if (conversation.aiStatus) update.aiStatus = FieldValue.delete() // answered: no "AI did not answer" note
-    if (followingUp) update.lastFollowUpAt = admin.firestore.Timestamp.now()
     if (othersRequestedNow()) update.othersRequestedAt = FieldValue.serverTimestamp()
     if (focusCode && focusCode !== conversation.currentPropertyCode) {
       update.currentPropertyCode = focusCode
@@ -1189,12 +1126,6 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
     if (Object.keys(contactUpdates).length) {
       update.contact = contactUpdates
       if (contactUpdates.phone || contactUpdates.email) update.leadCapturedAt = FieldValue.serverTimestamp()
-    }
-    if (documentReviewUpdate) {
-      update.documentReview = {
-        ...mergeDocumentReview(conversation.documentReview, documentReviewUpdate),
-        updatedAt: FieldValue.serverTimestamp(),
-      }
     }
     if (Object.keys(creditProfileUpdate).length) {
       update.creditProfile = { ...creditProfileUpdate, updatedAt: FieldValue.serverTimestamp() }
@@ -1222,8 +1153,8 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
 
     functions.logger.info('AI reply sent', {
       ...logContext,
-      provider: settings.provider === 'openrouter' ? 'openrouter' : 'vertex',
-      model: servedBy.model || settings.model || DEFAULT_MODEL,
+      provider: 'vertex',
+      model: settings.model || DEFAULT_MODEL,
       cards: sendCards ? cardCodes.length : 0,
       handoff: Boolean(handoffReason),
       appointment: appointmentRequested,
@@ -1244,7 +1175,7 @@ async function answerCustomer({ conversationId, message, messageRef, retry = fal
   return replied ? { replied: true } : null
 }
 
-const AI_RUNTIME = { timeoutSeconds: 120, memory: '512MB', maxInstances: 5, secrets: [...FACEBOOK_SECRETS, 'OPENROUTER_API_KEY'] }
+const AI_RUNTIME = { timeoutSeconds: 120, memory: '512MB', maxInstances: 5, secrets: FACEBOOK_SECRETS }
 
 const facebookAiReply = functions
   .runWith(AI_RUNTIME)
@@ -1276,6 +1207,7 @@ const facebookAiRetry = functions
   .firestore.document('ai_retry_requests/{requestId}')
   .onCreate(async snapshot => {
     const request = snapshot.data() || {}
+    if (request.followUp === true) return null
     const conversationId = typeof request.conversationId === 'string' ? request.conversationId : ''
     if (!conversationId || !(await claimMessage(snapshot.ref))) return null
     try {
@@ -1287,16 +1219,12 @@ const facebookAiRetry = functions
       let result = null
       try {
         const latest = await conversationRef.collection('messages').orderBy('timestamp', 'desc').limit(20).get()
-        // A follow-up writes first, so it is based on the customer's latest message, not the newest one.
-        const followUp = request.followUp === true
-        const base = followUp
-          ? latest.docs.find(doc => doc.get('direction') === 'incoming')
-          : latest.docs.find(doc => doc.get('automated') !== true) // the page's automatic reply answers nothing
+        const base = latest.docs.find(doc => doc.get('automated') !== true)
         if (!base || base.get('direction') !== 'incoming') {
-          functions.logger.info('AI retry skipped', { conversationId, reason: followUp ? 'no-customer-message' : 'nothing-waiting' })
+          functions.logger.info('AI retry skipped', { conversationId, reason: 'nothing-waiting' })
           return null
         }
-        result = await answerCustomer({ conversationId, message: base.data(), messageRef: base.ref, retry: true, followUp,
+        result = await answerCustomer({ conversationId, message: base.data(), messageRef: base.ref, retry: true,
           automaticReferral: request.automaticReferral === true })
         return result
       } finally {
@@ -1320,7 +1248,6 @@ module.exports = {
       catalogCache = { at: 0, list: [] }
       faqCache = { at: 0, list: [] }
     },
-    setImageFetcher(fn) { imageFetcher = fn },
     setSleep(fn) { sleep = fn },
     setCalendarClientFactory(fn) { calendarClientFactory = fn },
     holdSlot,

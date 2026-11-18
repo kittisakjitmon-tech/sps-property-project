@@ -2,8 +2,9 @@ const crypto = require('node:crypto')
 const axios = require('axios')
 const admin = require('firebase-admin')
 const functions = require('firebase-functions')
-const { sanitizeStaffListing, cleanPost, MAX_STAFF_LISTINGS } = require('./facebook-ai-core.cjs')
+const { sanitizeStaffListing, cleanPost, MAX_STAFF_LISTINGS, extractContacts } = require('./facebook-ai-core.cjs')
 const { extractListingFields } = require('./facebook-ai-extract')
+const { isMessagingWindowOpen, toMillisValue } = require('./facebook-messaging-window.cjs')
 const { SOURCE_COLLECTION, REFERRAL_FIELDS, sourceKey, readReferral, resolveReferral, normalizePostValue, shouldApplyReferral } = require('./facebook-referral.cjs')
 
 const CONVERSATIONS = 'messenger_conversations'
@@ -18,15 +19,10 @@ const FACEBOOK_SECRETS = [
 const DEFAULT_FACEBOOK_APP_ID = '1688056122840915'
 const REQUIRED_SCOPES = ['pages_messaging', 'pages_manage_metadata', 'pages_read_engagement']
 const PROFILE_REFRESH_MS = 24 * 60 * 60 * 1000
-// The page's own automatic replies (Instant Reply, away message set in Meta Business Suite) come
-// back as echoes from outside this system within a few seconds of the customer's message.
-// Nobody types a reply that fast, so such an echo is treated as automatic, not as a person.
-const AUTO_REPLY_WINDOW_MS = 10 * 1000
-// Facebook's standard messaging window: a page may only send within 24 hours of the customer's last message.
-const MESSAGING_WINDOW_MS = 24 * 60 * 60 * 1000
 const PAGE_INFO_CACHE_MS = 10 * 60 * 1000
 const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024
 const MAX_OUTGOING_IMAGE_BYTES = 8 * 1024 * 1024
+const SEND_TIMEOUT_MS = 30000
 const STAFF_IMAGE_LIMIT = 6
 const OUTGOING_IMAGE_TYPES = {
   'image/jpeg': 'jpg',
@@ -72,28 +68,6 @@ function messagePreview(text, attachments) {
   return '[ข้อความ]'
 }
 
-const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi
-// Thai mobiles (0[689]x-xxx-xxxx, +66) and landlines (0[2-7]x-xxx-xxx).
-const PHONE_PATTERN = /(?:\+66[\s-]?|0)[689](?:[\s-]?\d){8}|0[2-7](?:[\s-]?\d){7}/g
-
-function normalizePhone(raw) {
-  const digits = raw.replace(/\D/g, '')
-  return digits.startsWith('66') ? `0${digits.slice(2)}` : digits
-}
-
-function extractContacts(text) {
-  if (!text) return { emails: [], phones: [] }
-  const emails = [...new Set((text.match(EMAIL_PATTERN) || []).map(item => item.toLowerCase()))]
-  const phones = [...new Set((text.match(PHONE_PATTERN) || []).map(normalizePhone))]
-  return { emails, phones }
-}
-
-// An echo from outside this system sent within seconds of the customer's message is the page's
-// automatic reply, not a person (see AUTO_REPLY_WINDOW_MS).
-function isAutomaticReply({ timestamp, lastInboundAt }) {
-  return lastInboundAt > 0 && timestamp >= lastInboundAt && timestamp - lastInboundAt <= AUTO_REPLY_WINDOW_MS
-}
-
 function httpError(status, message) {
   const error = new Error(message)
   error.status = status
@@ -109,7 +83,7 @@ function describeGraphError(error) {
   const fbError = error.response?.data?.error
   if (!fbError) return null
   // 10 / 2018278: outside the 24-hour standard messaging window.
-  if (fbError.code === 10 || fbError.error_subcode === 2018278) {
+  if (fbError.error_subcode === 2018278) {
     return 'ส่งไม่ได้ เพราะลูกค้าทักมาล่าสุดเกิน 24 ชั่วโมง (ข้อจำกัดของ Facebook) ต้องรอให้ลูกค้าทักมาก่อน'
   }
   if (fbError.code === 190) return 'โทเค็นของเพจหมดอายุหรือถูกยกเลิก กรุณาเพิ่มเพจใหม่ในเมนู "จัดการเพจ"'
@@ -141,6 +115,20 @@ async function copyRemoteToStorage(url, path) {
   })
   const contentType = String(response.headers['content-type'] || 'application/octet-stream').split(';')[0]
   return saveBufferToStorage(path, Buffer.from(response.data), contentType)
+}
+
+async function copyPrivateAttachment(url, path) {
+  const response = await axios.get(url, {
+    responseType: 'arraybuffer',
+    timeout: 20000,
+    maxContentLength: MAX_DOWNLOAD_BYTES,
+  })
+  const contentType = String(response.headers['content-type'] || 'application/octet-stream').split(';')[0]
+  await admin.storage().bucket().file(path).save(Buffer.from(response.data), {
+    resumable: false,
+    contentType,
+    metadata: { cacheControl: 'private, no-store' },
+  })
 }
 
 // ─── Pages ───────────────────────────────────────────────────────────────────
@@ -402,9 +390,12 @@ async function storeMessengerMessage({
         : (current.unreadCount || 0),
       updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       ...(pageName ? { pageName } : {}),
-      ...(direction === 'incoming'
+      ...(direction === 'incoming' && timestamp > toMillisValue(current.lastInboundAt)
         ? { lastInboundAt: messageTimestamp }
-        : (extra?.automated ? {} : { lastOutboundAt: messageTimestamp })),
+        : {}),
+      ...(direction === 'outgoing' && !extra?.automated && timestamp > toMillisValue(current.lastOutboundAt)
+        ? { lastOutboundAt: messageTimestamp, lastOutboundMessageId: externalId }
+        : {}),
     }
     if (contacts.emails.length) {
       conversationData.detectedEmails = admin.firestore.FieldValue.arrayUnion(...contacts.emails)
@@ -429,24 +420,35 @@ async function storeMessengerMessage({
 
 async function persistIncomingAttachments(id, externalId, attachments) {
   return Promise.all(attachments.map(async (attachment, index) => {
-    if (!attachment.url) return attachment
+    const { url, ...safeAttachment } = attachment
+    if (!url) return safeAttachment
     try {
-      const storedUrl = await copyRemoteToStorage(
-        attachment.url,
-        `messenger/${id}/${messageId(externalId)}-${index}`,
-      )
-      return { ...attachment, url: storedUrl }
+      const storagePath = `messenger-private/${id}/${messageId(externalId)}-${index}`
+      await copyPrivateAttachment(url, storagePath)
+      return { ...safeAttachment, storagePath }
     } catch (error) {
       functions.logger.warn('Unable to copy Messenger attachment', { conversationId: id, message: error.message })
-      return attachment
+      return safeAttachment
     }
   }))
 }
 
 // ─── Send API ────────────────────────────────────────────────────────────────
 
-async function sendFacebookMessage(pageId, recipientId, message) {
+function requireMessagingWindow(lastInboundAt) {
+  if (!isMessagingWindowOpen(lastInboundAt)) {
+    throw httpError(409, 'ส่งไม่ได้ รอให้ลูกค้าทักมาใหม่ภายในกรอบ 24 ชั่วโมงของ Messenger')
+  }
+}
+
+async function sendFacebookMessage(pageId, recipientId, message, id = conversationId(pageId, recipientId), checkThread) {
   const accessToken = await getPageToken(pageId)
+  const thread = (await admin.firestore().collection(CONVERSATIONS).doc(id).get()).data()
+  if (thread?.pageId !== pageId || thread.participantId !== recipientId) {
+    throw httpError(409, 'ไม่พบแชทของผู้รับในเพจนี้')
+  }
+  requireMessagingWindow(thread.lastInboundAt)
+  if (checkThread && !checkThread(thread)) throw httpError(409, 'สถานะแชทเปลี่ยนแล้ว ระบบหยุดส่งข้อความ AI')
   const response = await axios.post(graphUrl(`${pageId}/messages`), {
     messaging_type: 'RESPONSE',
     recipient: { id: recipientId },
@@ -456,7 +458,7 @@ async function sendFacebookMessage(pageId, recipientId, message) {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'application/json',
     },
-    timeout: 30000,
+    timeout: SEND_TIMEOUT_MS,
   })
 
   if (!response.data?.message_id) throw new Error('Facebook ไม่ยอมรับข้อความที่ส่ง')
@@ -513,6 +515,7 @@ async function persistReferral(pageId, pageName, event, { queueRetry = true } = 
     // A source may arrive after the AI has already waited for a house. Retry with ordinary
     // bot rules (not the staff override); do not reopen paused or already answered chats.
     if (queueRetry && matched && current.needsProperty && !current.botPaused
+      && isMessagingWindowOpen(current.lastInboundAt)
       && toMillisValue(current.lastInboundAt) > toMillisValue(current.lastOutboundAt)) {
       transaction.set(db.collection('ai_retry_requests').doc(`referral-${sourceKey(id, 'time', String(resolved.timestamp))}`), {
         conversationId: id, automaticReferral: true, reason: 'facebook-referral',
@@ -570,23 +573,17 @@ async function handleMessagingEvent(pageId, pageName, event) {
     .get()
   if (existing.exists) return
 
+  const timestamp = Number(event.timestamp)
+  if (!Number.isFinite(timestamp) || timestamp <= 0 || timestamp > Date.now()) return
   const rawAttachments = (message.attachments || []).map(item => ({
     type: item.type || 'file',
     ...(item.payload?.url ? { url: item.payload.url } : {}),
     ...(item.payload?.sticker_id ? { stickerId: item.payload.sticker_id } : {}),
   }))
-  const attachments = await persistIncomingAttachments(id, message.mid, rawAttachments)
-  const timestamp = Number(event.timestamp) || Date.now()
+  const attachments = isEcho ? rawAttachments : await persistIncomingAttachments(id, message.mid, rawAttachments)
 
-  // An echo of a message not sent by this system: a person replying in Meta Business Suite or
-  // the Messenger app, or the page's automatic reply (see AUTO_REPLY_WINDOW_MS).
-  let automated = false
-  const ourAppId = String(process.env.FACEBOOK_APP_ID || DEFAULT_FACEBOOK_APP_ID)
-  if (isEcho && String(message.app_id || '') !== ourAppId) {
-    const conversation = (await admin.firestore().collection(CONVERSATIONS).doc(id).get()).data() || {}
-    automated = isAutomaticReply({ timestamp, lastInboundAt: conversation.lastInboundAt?.toMillis?.() || 0 })
-  }
-
+  // Timestamp alone cannot reliably distinguish a staff reply from a Page automation.
+  // Treat an unknown outgoing echo as a response so the chatbot does not send on top of it.
   await storeMessengerMessage({
     pageId,
     pageName,
@@ -597,7 +594,6 @@ async function handleMessagingEvent(pageId, pageName, event) {
     attachments,
     timestamp,
     extra: {
-      ...(automated ? { automated: true } : {}),
       ...(readReferral(event) ? { facebookReferral: readReferral(event) } : {}),
     },
   })
@@ -666,7 +662,7 @@ const facebookWebhook = functions
       }
       return res.status(200).json({ received: true })
     } catch (error) {
-      functions.logger.error('Facebook webhook processing failed', error)
+      functions.logger.error('Facebook webhook processing failed', { code: error.code })
       return res.status(500).json({ error: 'Unable to process webhook' })
     }
   })
@@ -734,18 +730,15 @@ const LOAN_FIELDS = [
   ['defaultDownPercent', 'loanDefaultDownPercent', 0, 90, 'เงินดาวน์ตั้งต้น'],
 ]
 
-const toMillisValue = value => value?.toMillis?.() ?? (Number(value) || 0)
-
 // Ask the AI to answer the customer message that is still waiting, or with followUp to write
 // first (see facebookAiRetry). The team asking the AI to answer hands the chat back to it: like
 // "เปิดต่อ", earlier replies typed by a person no longer stop it answering the next messages.
-async function requestAiRetry(conversationId, adminUser, reason, { followUp = false } = {}) {
+async function requestAiRetry(conversationId, adminUser, reason) {
   await admin.firestore().collection(CONVERSATIONS).doc(conversationId)
     .set({ botResumedAt: admin.firestore.Timestamp.now() }, { merge: true })
   await admin.firestore().collection('ai_retry_requests').add({
     conversationId,
     reason,
-    ...(followUp ? { followUp: true } : {}),
     requestedBy: adminUser?.uid || null,
     createdAt: admin.firestore.FieldValue.serverTimestamp(),
   })
@@ -760,6 +753,7 @@ async function retryIfWaiting(conversationId, data, adminUser, reason) {
   const settings = (await admin.firestore().doc('messenger_settings/ai').get()).data() || {}
   if (settings.enabled !== true) return { answering: false, notAnswering: 'disabled' }
   if (data?.botPaused === true) return { answering: false, notAnswering: 'paused' }
+  if (!isMessagingWindowOpen(data?.lastInboundAt)) return { answering: false, notAnswering: 'outside-window' }
   const inbound = toMillisValue(data?.lastInboundAt)
   const waiting = data?.needsProperty === true || (inbound > 0 && inbound > toMillisValue(data?.lastOutboundAt))
   if (!waiting) return { answering: false, notAnswering: 'nothing-waiting' }
@@ -1045,28 +1039,18 @@ const adminActions = {
     return { success: true }
   },
 
-  // One button for the AI: answer the customer's message that is still waiting (for example after
-  // the team added the house information), or, when nothing is waiting, write first: one message
-  // that carries on from the conversation (a follow-up). Facebook only allows this within 24 hours
-  // of the customer's last message, and there is one follow-up until the customer writes again.
+  // Staff can ask AI to answer an unanswered customer message within the standard window.
   async askAiToReply({ conversationId: id }, adminUser) {
     const { data } = await loadConversation(id)
     const settings = (await admin.firestore().doc('messenger_settings/ai').get()).data() || {}
     if (settings.enabled !== true) throw httpError(409, 'AI ถูกปิดทั้งระบบอยู่ เปิดสวิตช์ "AI ตอบอัตโนมัติ" ก่อน')
     if (data.botPaused === true) throw httpError(409, 'AI หยุดตอบแชทนี้อยู่ กด "เปิดต่อ" ก่อน')
-    const inbound = toMillisValue(data.lastInboundAt)
-    if (!(inbound > 0)) throw httpError(409, 'ลูกค้ายังไม่เคยทักมาในแชทนี้')
-    if (inbound > toMillisValue(data.lastOutboundAt)) {
-      await requestAiRetry(id, adminUser, 'manual')
-      return { success: true, mode: 'answer' }
+    requireMessagingWindow(data.lastInboundAt)
+    if (toMillisValue(data.lastInboundAt) <= toMillisValue(data.lastOutboundAt)) {
+      throw httpError(409, 'ยังไม่มีข้อความลูกค้าที่รอคำตอบ')
     }
-    if (Date.now() - inbound > MESSAGING_WINDOW_MS) {
-      throw httpError(409, 'ลูกค้าทักมาล่าสุดเกิน 24 ชั่วโมง Facebook ไม่ให้เพจทักไปก่อน ต้องรอให้ลูกค้าทักมา')
-    }
-    if (toMillisValue(data.lastFollowUpAt) > inbound) throw httpError(409, 'AI ทักลูกค้าไปแล้ว รอให้ลูกค้าตอบก่อน')
-    if ((Number(data.aiRetryLockUntil) || 0) > Date.now()) throw httpError(409, 'AI เพิ่งตอบไป รอสักครู่แล้วลองใหม่')
-    await requestAiRetry(id, adminUser, 'follow-up', { followUp: true })
-    return { success: true, mode: 'follow-up' }
+    await requestAiRetry(id, adminUser, 'manual')
+    return { success: true, mode: 'answer' }
   },
 
   // For testing: make the AI forget this chat. Messages stay visible in the inbox but the AI
@@ -1193,12 +1177,14 @@ const adminActions = {
   },
 
   async reply({ conversationId: id, text: rawText }, adminUser) {
-    const { data } = await loadConversation(id)
+    const { conversationRef, data } = await loadConversation(id)
     const text = cleanField(rawText, 2001)
     if (!text) throw httpError(400, 'กรุณาพิมพ์ข้อความ')
     if (text.length > 2000) throw httpError(400, 'ข้อความต้องไม่เกิน 2,000 ตัวอักษร')
 
-    const result = await sendFacebookMessage(data.pageId, data.participantId, { text })
+    requireMessagingWindow(data.lastInboundAt)
+    await conversationRef.update({ manualReplyStartedAt: admin.firestore.Timestamp.now() })
+    const result = await sendFacebookMessage(data.pageId, data.participantId, { text }, id)
     await storeMessengerMessage({
       pageId: data.pageId,
       participantId: data.participantId,
@@ -1213,7 +1199,8 @@ const adminActions = {
   },
 
   async replyImage({ conversationId: id, imageBase64, mimeType }, adminUser) {
-    const { data } = await loadConversation(id)
+    const { conversationRef, data } = await loadConversation(id)
+    requireMessagingWindow(data.lastInboundAt)
     const extension = OUTGOING_IMAGE_TYPES[mimeType]
     if (!extension) throw httpError(400, 'รองรับเฉพาะไฟล์ JPG, PNG หรือ GIF')
     if (typeof imageBase64 !== 'string' || !imageBase64) throw httpError(400, 'ไม่พบไฟล์รูปภาพ')
@@ -1227,9 +1214,10 @@ const adminActions = {
       buffer,
       mimeType,
     )
+    await conversationRef.update({ manualReplyStartedAt: admin.firestore.Timestamp.now() })
     const result = await sendFacebookMessage(data.pageId, data.participantId, {
       attachment: { type: 'image', payload: { url, is_reusable: false } },
-    })
+    }, id)
     await storeMessengerMessage({
       pageId: data.pageId,
       participantId: data.participantId,
@@ -1374,6 +1362,7 @@ module.exports = {
   facebookMessengerAdmin,
   CONVERSATIONS,
   FACEBOOK_SECRETS,
+  SEND_TIMEOUT_MS,
   sendFacebookMessage,
   storeMessengerMessage,
   _private: {
@@ -1383,7 +1372,6 @@ module.exports = {
     messagePreview,
     extractContacts,
     describeGraphError,
-    isAutomaticReply,
     refreshCustomerProfile,
     adminActions,
     persistReferral,

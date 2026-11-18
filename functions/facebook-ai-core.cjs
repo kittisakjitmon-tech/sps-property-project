@@ -827,21 +827,18 @@ function shouldReply({ settings, conversation, text, timestamp, recentMessages, 
   if (conversation?.botPaused === true) return { reply: false, reason: 'paused' }
   if ((!text || !text.trim()) && !hasImages) return { reply: false, reason: 'no-text' }
   if (!override && now - timestamp > MAX_MESSAGE_AGE_MS) return { reply: false, reason: 'stale' }
-  // The team asked the AI to answer: a person's earlier reply and the hourly limit do not stop it.
-  if (override) return { reply: true, reason: 'requested' }
-
   const outgoing = (recentMessages || []).filter(m => m.direction === 'outgoing')
   // An admin who resumes the bot overrides earlier human replies.
   const resumedAt = Number(conversation?.botResumedAtMs) || 0
   // The page's automatic replies (Instant Reply, away message) are not a person answering.
-  if (outgoing.some(m => m.sentBy !== 'ai' && !m.automated && m.timestamp > resumedAt && now - m.timestamp < HUMAN_ACTIVE_MS)) {
+  if (!override && outgoing.some(m => m.sentBy !== 'ai' && !m.automated && m.timestamp > resumedAt && now - m.timestamp < HUMAN_ACTIVE_MS)) {
     return { reply: false, reason: 'human-active' }
   }
   const limit = Number(settings?.maxRepliesPerHour) > 0 ? Number(settings.maxRepliesPerHour) : DEFAULT_MAX_REPLIES_PER_HOUR
   // Property cards belong to the same reply, so they don't count against the limit.
   const aiLastHour = outgoing.filter(m => m.sentBy === 'ai' && m.kind !== 'cards' && m.kind !== 'images' && m.kind !== 'house-guide' && now - m.timestamp < 60 * 60 * 1000).length
   if (aiLastHour >= limit) return { reply: false, reason: 'rate-limited' }
-  return { reply: true, reason: 'ok' }
+  return { reply: true, reason: override ? 'requested' : 'ok' }
 }
 
 // ─── Several messages typed in a row ─────────────────────────────────────────
@@ -1001,6 +998,29 @@ function mergeDocumentReview(existing, incoming) {
 }
 
 // messages: [{direction, text, attachmentCount, timestamp}] in any order.
+const EMAIL_PATTERN = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi
+// Thai mobiles (0[689]x-xxx-xxxx, +66) and landlines (0[2-7]x-xxx-xxx).
+const PHONE_PATTERN = /(?:\+66[\s-]?|0)[689](?:[\s-]?\d){8}|0[2-7](?:[\s-]?\d){7}/g
+
+function normalizePhone(raw) {
+  const digits = raw.replace(/\D/g, '')
+  return digits.startsWith('66') ? `0${digits.slice(2)}` : digits
+}
+
+function extractContacts(text) {
+  if (!text) return { emails: [], phones: [] }
+  const emails = [...new Set((text.match(EMAIL_PATTERN) || []).map(item => item.toLowerCase()))]
+  const phones = [...new Set((text.match(PHONE_PATTERN) || []).map(normalizePhone))]
+  return { emails, phones }
+}
+
+function redactMessengerText(text) {
+  return String(text || '')
+    .replace(EMAIL_PATTERN, '[อีเมล]')
+    .replace(/(?<![\d\w])(?:\+66[ -]?|0)(?:[689](?:[ -]?\d){8}|[2-7](?:[ -]?\d){7})(?!\d)/g, '[เบอร์โทร]')
+    .replace(/(?<!\d)\d(?:[ -]?\d){9,}(?!\d)/g, '[เลขส่วนบุคคล]')
+}
+
 function historyToContents(messages, maxMessages = 12) {
   const sorted = [...(messages || [])].sort((a, b) => a.timestamp - b.timestamp).slice(-maxMessages)
   const contents = []
@@ -1277,7 +1297,8 @@ function buildSystemPrompt({ isFirstReply, maxChars = DEFAULT_MAX_REPLY_CHARS, p
   return [
     'คุณคือแอดมินเพจของ SPS Property Solution ธุรกิจอสังหาริมทรัพย์ในอมตะซิตี้ ชลบุรี และพื้นที่ใกล้เคียง ตอบแชทลูกค้าทาง Facebook Messenger ให้เป็นธรรมชาติเหมือนแอดมินที่เป็นคนพิมพ์ตอบเอง',
     `- เรียกตัวเองว่า ${p === 'ค่ะ' ? '"แอดมิน" หรือ "เรา" (ห้ามใช้ "ผม")' : '"ผม" "แอดมิน" หรือ "เรา"'} และลงท้ายด้วย "${p}" ทุกครั้ง`,
-    '- ไม่ต้องบอกว่าเป็น AI บอท หรือระบบอัตโนมัติ แต่ถ้าลูกค้าถามตรงๆ ว่าคุยกับบอท/AI หรือคนจริง ห้ามโกหกว่าเป็นคน ให้ตอบตามจริงสั้นๆ ว่าเป็นผู้ช่วยตอบแชทของเพจ และถ้าลูกค้าอยากคุยกับทีมงานให้เรียก request_human',
+    '- บอกลูกค้าในการตอบครั้งแรกว่าคุณเป็นผู้ช่วย AI ของเพจ ถ้าลูกค้าอยากคุยกับทีมงานให้เรียก request_human',
+    '- ระบบกรองข้อมูลติดต่อออกจากข้อความ ถ้าลูกค้าให้ [เบอร์โทร] หรือ [อีเมล] ในข้อความที่กำลังตอบ ให้ส่งตัวแทนนั้นเข้าเครื่องมือเมื่อจำเป็น ห้ามเดาค่าหรือขอให้ส่งซ้ำ',
     today ? `วันนี้คือ ${today.text} (${today.iso})` : '',
     ...teamBlock,
     ...(!teamInfo && !(focus || []).length ? openingGuideBlock(openingGuide) : []),
@@ -1840,6 +1861,8 @@ module.exports = {
   hasNewerCustomerMessage,
   unansweredCustomerMessages,
   historyToContents,
+  redactMessengerText,
+  extractContacts,
   cleanReplyText,
   buildSystemPrompt,
   MAX_FINANCE_KNOWLEDGE,

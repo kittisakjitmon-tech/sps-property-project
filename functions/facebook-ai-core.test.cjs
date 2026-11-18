@@ -365,9 +365,9 @@ test('reply text is plain, bounded and never empty', () => {
 test('system prompt sets a human tone, the particle, masked-price rules, FAQ and today', () => {
   const first = buildSystemPrompt({ isFirstReply: true })
   assert.match(first, /แอดมินเพจ/)
-  assert.ok(!first.includes('ผู้ช่วย AI'))
+  assert.ok(first.includes('ผู้ช่วย AI'))
   assert.match(first, /ไม่ต้องแนะนำตัว/)
-  assert.match(first, /ห้ามโกหกว่าเป็นคน/) // never claims to be a person when asked directly
+  assert.match(first, /บอกลูกค้าในการตอบครั้งแรกว่าคุณเป็นผู้ช่วย AI/)
   assert.match(first, /คำลงท้าย "ครับ"/)
   assert.match(first, /priceApprox/)
   assert.match(first, /ห้ามเดา/)

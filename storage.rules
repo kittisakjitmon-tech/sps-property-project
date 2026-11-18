@@ -2,6 +2,17 @@ rules_version = '2';
 // อัปโหลดจากหลังบ้านต้องใช้ adminStorage (จาก admin app) เพื่อให้ request.auth เป็น admin ที่ล็อกอิน
 service firebase.storage {
   match /b/{bucket}/o {
+    match /messenger-private/{conversationId}/{fileName} {
+      allow get: if request.auth != null && canReadMessenger();
+    }
+
+    function canReadMessenger() {
+      let profile = firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+      return profile.get('role', '') in ['admin', 'super_admin']
+        && profile.get('disabled', false) != true
+        && !(profile.get('status', '') in ['disabled', 'suspended', 'inactive', 'pending', 'blocked']);
+    }
+
     // properties: อ่านได้ทุกคน, เขียนได้เฉพาะ Admin ที่ login แล้ว
     match /properties/{propertyId}/{allPaths=**} {
       allow read: if true;

@@ -23,7 +23,8 @@ export function formatDateTime(timestamp) {
 
 export function isOutsideMessagingWindow(conversation) {
   const lastInbound = conversation?.lastInboundAt?.toMillis?.()
-  return Boolean(lastInbound) && Date.now() - lastInbound > DAY_MS
+  const age = Date.now() - lastInbound
+  return !lastInbound || age < 0 || age >= DAY_MS
 }
 
 export function customerName(conversation) {

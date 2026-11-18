@@ -310,7 +310,7 @@ test('resetting a chat clears what the AI remembered, keeps the team\'s own entr
 
 // ─── Answering what is waiting ───────────────────────────────────────────────
 const retryRequests = () => [...store.entries()].filter(([path]) => path.startsWith('ai_retry_requests/')).map(([, data]) => data)
-const waiting = (extra = {}) => store.set(CONV, { pageId: 'P1', participantId: 'U1', needsProperty: true, lastInboundAt: 2000, lastOutboundAt: 1000, ...extra })
+const waiting = (extra = {}) => store.set(CONV, { pageId: 'P1', participantId: 'U1', needsProperty: true, lastInboundAt: Date.now() - 1000, lastOutboundAt: Date.now() - 2000, ...extra })
 
 test('house information added to a chat the AI was waiting on asks the AI to answer', async () => {
   store.set('messenger_settings/ai', { enabled: true })
@@ -327,7 +327,7 @@ test('house information added to a chat the AI was waiting on asks the AI to ans
 })
 
 test('no retry when the AI was not waiting, when the note is cleared, or when nothing valid was saved', async () => {
-  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: 2000, lastOutboundAt: 3000 }) // already answered
+  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: Date.now() - 2000, lastOutboundAt: Date.now() - 1000 }) // already answered
   assert.equal((await adminActions.setConversationNote({ conversationId: 'c1', note: 'x' }, ADMIN)).answering, false)
   waiting()
   await adminActions.setConversationNote({ conversationId: 'c1', note: '   ' }, ADMIN) // clearing
@@ -348,7 +348,7 @@ test('setting the property answers any unanswered customer message, and says why
 
   waiting({ needsProperty: undefined, botPaused: true })
   assert.equal((await adminActions.setConversationProperty({ conversationId: 'c1', propertyCode: 'SPS-TH-1' }, ADMIN)).notAnswering, 'paused')
-  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: 2000, lastOutboundAt: 3000 })
+  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: Date.now() - 2000, lastOutboundAt: Date.now() - 1000 })
   assert.equal((await adminActions.setConversationProperty({ conversationId: 'c1', propertyCode: 'SPS-TH-1' }, ADMIN)).notAnswering, 'nothing-waiting')
   store.set('messenger_settings/ai', { enabled: false })
   waiting()
@@ -362,7 +362,7 @@ test('the button asks the AI to answer a waiting message, and says why when it c
   await adminActions.askAiToReply({ conversationId: 'c1' }, ADMIN)
   assert.deepEqual(retryRequests().map(request => request.reason), ['manual'])
 
-  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: 2000, lastOutboundAt: 3000 })
+  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: Date.now() - 2000, lastOutboundAt: Date.now() - 1000 })
   await reject(adminActions.askAiToReply({ conversationId: 'c1' }, ADMIN), 409) // nothing waiting
   waiting({ botPaused: true })
   await reject(adminActions.askAiToReply({ conversationId: 'c1' }, ADMIN), 409) // paused
@@ -377,7 +377,7 @@ test('the button asks the AI to answer a waiting message, and says why when it c
 
 test('lastInboundAt and lastOutboundAt can be stored as timestamps or numbers', async () => {
   store.set('messenger_settings/ai', { enabled: true })
-  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: { toMillis: () => 5000 }, lastOutboundAt: { toMillis: () => 4000 } })
+  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: { toMillis: () => Date.now() - 1000 }, lastOutboundAt: { toMillis: () => Date.now() - 2000 } })
   await adminActions.askAiToReply({ conversationId: 'c1' }, ADMIN)
   assert.equal(retryRequests().length, 1)
 })
@@ -452,27 +452,16 @@ test('a super admin chooses how the AI ends its sentences', async () => {
   assert.equal(store.get('messenger_settings/ai').particle, 'ค่ะ')
 })
 
-test('with nothing waiting the button asks the AI to write first, within Facebook\'s 24 hours, once', async () => {
+test('the button never queues a follow-up, an expired response, or a missing inbound', async () => {
   store.set('messenger_settings/ai', { enabled: true })
   const now = Date.now()
-  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: now - 60 * 60 * 1000, lastOutboundAt: now - 30 * 60 * 1000 })
-  const result = await adminActions.askAiToReply({ conversationId: 'c1' }, ADMIN)
-  assert.equal(result.mode, 'follow-up')
-  assert.deepEqual(retryRequests().map(request => [request.reason, request.followUp]), [['follow-up', true]])
-
-  // already followed up and the customer has not written since
-  store.set(CONV, { ...conversation(), lastFollowUpAt: now - 10 * 60 * 1000 })
+  waiting({ lastInboundAt: now - 60000, lastOutboundAt: now - 30000 })
   await reject(adminActions.askAiToReply({ conversationId: 'c1' }, ADMIN), 409)
-  // the AI answered a moment ago
-  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: now - 60000, lastOutboundAt: now - 30000, aiRetryLockUntil: now + 60000 })
+  waiting({ lastInboundAt: now - 48 * 60 * 60 * 1000, lastOutboundAt: 0 })
   await reject(adminActions.askAiToReply({ conversationId: 'c1' }, ADMIN), 409)
-  // outside the 24 hours
-  store.set(CONV, { pageId: 'P1', participantId: 'U1', lastInboundAt: now - 25 * 60 * 60 * 1000, lastOutboundAt: now - 24 * 60 * 60 * 1000 })
+  waiting({ lastInboundAt: undefined })
   await reject(adminActions.askAiToReply({ conversationId: 'c1' }, ADMIN), 409)
-  // the customer never wrote
-  store.set(CONV, { pageId: 'P1', participantId: 'U1' })
-  await reject(adminActions.askAiToReply({ conversationId: 'c1' }, ADMIN), 409)
-  assert.equal(retryRequests().length, 1)
+  assert.equal(retryRequests().length, 0)
 })
 
 test('a super admin sets how long the AI waits for more messages', async () => {
