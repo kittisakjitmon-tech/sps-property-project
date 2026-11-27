@@ -35,6 +35,8 @@ import PropertyQuotation from '../features/quotation/PropertyQuotation'
 import { PROPERTY_TYPES, getPropertyLabel } from '../constants/propertyTypes'
 import PropertyCompletionLink from '../features/property-completion/PropertyCompletionLink'
 import { createCompletionLink } from '../features/property-completion/completionApi'
+import PropertyGroupsEditor from '../features/property-groups/PropertyGroupsEditor'
+import { buildGroups, splitGroups, groupIssues } from '../lib/propertyGroups'
 
 // CATEGORIES removed, using PROPERTY_TYPES from constants
 
@@ -119,6 +121,10 @@ const defaultForm = {
   lat: null,
   lng: null,
   nearbyPlace: [],
+  locationLabel: '', // ชื่อเรียกทำเลที่ 1 เมื่อทรัพย์มีหลายทำเล
+  variantLabel: '', // ชื่อแบบบ้านที่ 1 เมื่อทรัพย์มีหลายแบบ
+  extraLocations: [],
+  extraVariants: [],
 }
 
 export default function PropertyForm() {
@@ -249,10 +255,12 @@ export default function PropertyForm() {
       const availability = propertyStatus(p)
 
       const initialLocationDisplay = p.locationDisplay ?? `${loc.district || ''} ${loc.province || ''}`.trim()
+      const groups = splitGroups(p)
+      const mv = groups.mainVariant
       setForm({
         title: p.title ?? '',
-        price: p.price ?? '',
-        priceMax: p.priceMax ?? '',
+        price: mv ? (mv.price ?? '') : (p.price ?? ''),
+        priceMax: mv ? (mv.priceMax ?? '') : (p.priceMax ?? ''),
         propertyId: p.propertyId ?? '',
         displayId: p.displayId ?? p.propertyId ?? '',
         type: p.type ?? 'SPS-CD-ID',
@@ -262,10 +270,10 @@ export default function PropertyForm() {
           district: loc.district ?? '',
           subDistrict: loc.subDistrict ?? '',
         },
-        bedrooms: p.bedrooms ?? 2,
-        bathrooms: p.bathrooms ?? 1,
-        area: p.area ?? '',
-        usableAreaSqm: p.usableAreaSqm ?? '',
+        bedrooms: (mv ? mv.bedrooms : p.bedrooms) ?? 2,
+        bathrooms: (mv ? mv.bathrooms : p.bathrooms) ?? 1,
+        area: mv && mv.landAreaSqw != null ? Number((mv.landAreaSqw * 4).toFixed(4)) : (p.area ?? ''),
+        usableAreaSqm: (mv ? mv.usableAreaSqm : p.usableAreaSqm) ?? '',
         description: p.description ?? '',
         images: Array.isArray(p.images) ? p.images : [],
         coverImageUrl: p.coverImageUrl || '',
@@ -286,13 +294,17 @@ export default function PropertyForm() {
         propertySubStatus: p.propertySubStatus ?? '', // Keep for backward compatibility
         showPrice: p.showPrice !== false,
         commissionRate: p.commissionRate ?? 3,
-        bankPrice: p.bankPrice ?? '',
+        bankPrice: (mv ? mv.bankPrice : p.bankPrice) ?? '',
         customTags: Array.isArray(p.customTags) ? p.customTags : [],
         project: p.project ?? '',
         mapUrl: p.mapUrl ?? '',
         lat: p.lat ?? null,
         lng: p.lng ?? null,
         nearbyPlace: Array.isArray(p.nearbyPlace) ? p.nearbyPlace : [],
+        locationLabel: groups.mainLocationLabel,
+        variantLabel: groups.mainVariantLabel,
+        extraLocations: groups.extraLocations,
+        extraVariants: groups.extraVariants,
       })
       setCommittedLocationDisplay(initialLocationDisplay)
     }).finally(() => setLoading(false))
@@ -471,7 +483,8 @@ export default function PropertyForm() {
         files[0] = attachmentToFile(cover)
       }
       files = await compressUploadFiles(files)
-      setForm({ ...defaultForm, ...fields })
+      const groups = splitGroups(data.property)
+      setForm({ ...defaultForm, ...fields, locationLabel: groups.mainLocationLabel, variantLabel: groups.mainVariantLabel, extraLocations: groups.extraLocations, extraVariants: groups.extraVariants })
       setNewFiles(files)
       setCommittedLocationDisplay(fields.locationDisplay)
       setAiReview({ questions: data.questions || [], coverGenerated: generateCover, originalPhotoCount: files.length - (generateCover ? 1 : 0) })
@@ -641,6 +654,18 @@ export default function PropertyForm() {
       return
     }
 
+    const groupProblems = groupIssues(form)
+    if (groupProblems.length) {
+      alert(groupProblems.join('\n'))
+      return
+    }
+    const groups = buildGroups({
+      main: { label: form.locationLabel, locationDisplay: form.locationDisplay, ...form.location, mapUrl: form.mapUrl, lat: form.lat, lng: form.lng },
+      mainVariant: { label: form.variantLabel, type: form.type, price: form.price, priceMax: form.priceMax, bankPrice: form.bankPrice, bedrooms: form.bedrooms, bathrooms: form.bathrooms, landAreaSqw: form.area === '' ? null : Number(form.area) / 4, usableAreaSqm: form.usableAreaSqm },
+      extraLocations: form.extraLocations,
+      extraVariants: form.extraVariants,
+    })
+
     let propertyIdTrimmed = String(form.displayId || form.propertyId || '').trim().toUpperCase()
     if (!propertyIdTrimmed && !isEdit) {
       propertyIdTrimmed = generatePropertyID(form.type, allProperties)
@@ -682,8 +707,12 @@ export default function PropertyForm() {
 
     const payload = {
       title: form.title.trim(),
-      price,
-      priceMax: form.priceMax === '' ? null : Number(form.priceMax),
+      // With several house types the card price is the range across all of them.
+      price: groups.variants ? groups.price : price,
+      priceMax: groups.variants ? groups.priceMax : (form.priceMax === '' ? null : Number(form.priceMax)),
+      locations: groups.locations,
+      variants: groups.variants,
+      types: groups.variants ? groups.types : null,
       propertyId: propertyIdTrimmed || null,
       displayId: propertyIdTrimmed || null,
       type: form.type,
@@ -1320,6 +1349,14 @@ export default function PropertyForm() {
               />
             </div>
           </div>
+
+          <PropertyGroupsEditor
+            locationLabel={form.locationLabel}
+            variantLabel={form.variantLabel}
+            extraLocations={form.extraLocations}
+            extraVariants={form.extraVariants}
+            onChange={update}
+          />
 
           {/* Map Coordinates */}
           <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 shadow-sm space-y-4">

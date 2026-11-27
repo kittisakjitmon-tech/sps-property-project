@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "house-fill",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["/Users/mac/Downloads/ภาพบ้านทั้งหมด/.fill-server.cjs"],
+      "port": 5199
+    }
+  ]
+}
