@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildPostText, daysSince, normalizeGroupUrl, textForGroup } from './groupPostText.js'
+import { assignHouses, buildPostText, daysSince, isOlderVersion, newComments, normalizeGroupUrl, summarizeByHouse, textForGroup } from './groupPostText.js'
 
 const property = {
   title: 'บ้านแฝด 1 ชั้น คลองตำหรุ',
@@ -51,4 +51,46 @@ test('days since a timestamp', () => {
   assert.equal(daysSince(null), null)
   assert.equal(daysSince({ seconds: 0 }, 3 * 86400000 + 5), null)
   assert.equal(daysSince({ seconds: 100 }, 100000 + 2 * 86400000), 2)
+})
+
+const at = days => ({ seconds: days * 86400 })
+
+test('houses take turns across groups', () => {
+  assert.deepEqual(assignHouses(['g1', 'g2', 'g3', 'g4'], ['A', 'B', 'C']), { g1: 'A', g2: 'B', g3: 'C', g4: 'A' })
+  assert.deepEqual(assignHouses(['g1'], []), {})
+})
+
+test('a house not yet posted in a group comes first, then the oldest', () => {
+  const history = [
+    { groupId: 'g1', propertyCode: 'A', status: 'posted', finishedAt: at(5) },
+    { groupId: 'g1', propertyCode: 'B', status: 'posted', finishedAt: at(2) },
+    { groupId: 'g2', propertyCode: 'A', status: 'failed', finishedAt: at(9) },
+  ]
+  assert.deepEqual(assignHouses(['g1', 'g2'], ['A', 'B', 'C'], history), { g1: 'C', g2: 'A' })
+  assert.deepEqual(assignHouses(['g1'], ['A', 'B'], history), { g1: 'B' })
+})
+
+test('a manual choice wins only when that house is in the run', () => {
+  assert.deepEqual(assignHouses(['g1', 'g2'], ['A', 'B'], [], { g1: 'B', g2: 'Z' }), { g1: 'B', g2: 'A' })
+})
+
+test('house summary and new comments', () => {
+  const rows = [
+    { propertyCode: 'A', groupId: 'g1', status: 'posted', track: { status: 'published', comments: 3, reactions: 5 } },
+    { propertyCode: 'A', groupId: 'g2', status: 'posted', track: { status: 'pending' } },
+    { propertyCode: 'A', groupId: 'g2', status: 'failed' },
+    { propertyCode: 'B', groupId: 'g1', status: 'posted' },
+  ]
+  assert.deepEqual(summarizeByHouse(rows), [
+    { code: 'A', posted: 2, published: 1, pending: 1, comments: 3, reactions: 5, groups: 2 },
+    { code: 'B', posted: 1, published: 0, pending: 0, comments: 0, reactions: 0, groups: 1 },
+  ])
+  assert.equal(newComments({ track: { comments: 5 }, commentsSeen: 3 }), 2)
+  assert.equal(newComments({}), 0)
+})
+
+test('version compare', () => {
+  assert.equal(isOlderVersion('1.0.0', '1.1.0'), true)
+  assert.equal(isOlderVersion('1.10.0', '1.9.0'), false)
+  assert.equal(isOlderVersion('1.1.0', '1.1.0'), false)
 })

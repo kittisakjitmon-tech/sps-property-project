@@ -79,3 +79,65 @@ export function daysSince(timestamp, now = Date.now()) {
   if (!seconds) return null
   return Math.floor((now - seconds * 1000) / 86400000)
 }
+
+const millis = timestamp => (timestamp?.seconds ?? timestamp?._seconds ?? 0) * 1000
+
+/** Firestore id of one result row in fb_group_posts. */
+export const postKey = (jobId, index) => `${jobId}_${index}`
+
+/** True when version `a` (e.g. "1.0.0") is older than `b`. */
+export function isOlderVersion(a, b) {
+  return String(a || '0').localeCompare(String(b || '0'), undefined, { numeric: true }) < 0
+}
+
+/**
+ * Picks a house for each group: one never posted there first, then the one posted there longest
+ * ago, then the one used least in this run (so houses take turns). `overrides` ({ groupId: code })
+ * wins when it names a chosen house. Returns { groupId: code }.
+ */
+export function assignHouses(groupIds, houseCodes, history = [], overrides = {}) {
+  if (!houseCodes.length) return {}
+  const last = new Map()
+  for (const row of history) {
+    if (row.status !== 'posted') continue
+    const key = `${row.groupId}|${row.propertyCode}`
+    last.set(key, Math.max(last.get(key) || 0, millis(row.finishedAt)))
+  }
+  const used = new Map(houseCodes.map(code => [code, 0]))
+  const plan = {}
+  for (const groupId of groupIds) {
+    let code = houseCodes.includes(overrides[groupId]) ? overrides[groupId] : null
+    if (!code) {
+      code = [...houseCodes].sort((a, b) =>
+        (last.get(`${groupId}|${a}`) || 0) - (last.get(`${groupId}|${b}`) || 0)
+        || used.get(a) - used.get(b)
+        || houseCodes.indexOf(a) - houseCodes.indexOf(b))[0]
+    }
+    plan[groupId] = code
+    used.set(code, used.get(code) + 1)
+  }
+  return plan
+}
+
+/** Per house: posts sent, published, pending and comment totals (history rows from fb_group_posts). */
+export function summarizeByHouse(history) {
+  const byCode = new Map()
+  for (const row of history) {
+    if (!row.propertyCode || row.status !== 'posted') continue
+    const s = byCode.get(row.propertyCode) || { code: row.propertyCode, posted: 0, published: 0, pending: 0, comments: 0, reactions: 0, groups: new Set() }
+    s.posted += 1
+    s.groups.add(row.groupId)
+    if (row.track?.status === 'published') s.published += 1
+    if (row.track?.status === 'pending') s.pending += 1
+    s.comments += Number(row.track?.comments) || 0
+    s.reactions += Number(row.track?.reactions) || 0
+    byCode.set(row.propertyCode, s)
+  }
+  return [...byCode.values()].map(s => ({ ...s, groups: s.groups.size })).sort((a, b) => b.posted - a.posted)
+}
+
+/** Comments that arrived since the team last marked the post as read. */
+export function newComments(row) {
+  const total = Number(row.track?.comments) || 0
+  return Math.max(0, total - (Number(row.commentsSeen) || 0))
+}

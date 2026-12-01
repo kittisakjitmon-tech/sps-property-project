@@ -17,7 +17,7 @@ function render(job) {
   for (const item of job.items) {
     const li = document.createElement('li')
     const name = document.createElement('span')
-    name.textContent = item.groupName
+    name.textContent = item.propertyCode ? `${item.propertyCode} → ${item.groupName}` : item.groupName
     const status = document.createElement('span')
     status.className = 'muted'
     status.textContent = LABELS[item.status] || item.status

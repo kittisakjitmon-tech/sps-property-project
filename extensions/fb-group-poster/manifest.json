@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SPS โพสกลุ่ม Facebook",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "รับโพสจากหลังบ้าน SPS แล้วโพสลงกลุ่ม Facebook ด้วยบัญชีที่ล็อกอินอยู่ใน Chrome นี้",
   "minimum_chrome_version": "120",
   "permissions": ["storage", "alarms", "tabs"],

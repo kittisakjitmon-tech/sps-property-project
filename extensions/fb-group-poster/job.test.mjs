@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { buildJob, cancelJob, nextQueuedIndex, randomDelaySec } from './job.js'
+import { buildJob, buildTrackPlan, cancelJob, nextQueuedIndex, randomDelaySec } from './job.js'
 
 const item = { groupId: 'g1', groupName: 'บ้านชลบุรี', groupUrl: 'https://www.facebook.com/groups/123456', text: 'ขายบ้าน' }
 const image = 'https://res.cloudinary.com/demo/image/upload/a.jpg'
@@ -12,13 +12,24 @@ test('builds a review job with clamped delays', () => {
   assert.equal(job.delayMinSec, 30)
   assert.equal(job.delayMaxSec, 30)
   assert.equal(job.items[0].status, 'queued')
+  assert.deepEqual(job.items[0].images, [image])
   assert.equal(job.id, 'job-1000')
+})
+
+test('each item keeps its own house and images', () => {
+  const other = 'https://res.cloudinary.com/demo/image/upload/b.jpg'
+  const { job } = buildJob({
+    images: [image],
+    items: [{ ...item, propertyCode: 'SPS-A', images: [other] }, { ...item, propertyCode: 'SPS-B' }],
+  })
+  assert.deepEqual(job.items.map(i => [i.propertyCode, i.images]), [['SPS-A', [other]], ['SPS-B', [image]]])
 })
 
 test('rejects bad group links, image hosts and empty text', () => {
   assert.match(buildJob({ items: [{ ...item, groupUrl: 'https://evil.com/groups/1' }] }).error, /ลิงก์กลุ่ม/)
   assert.match(buildJob({ items: [{ ...item, groupUrl: 'https://www.facebook.com/groups/1?x=1' }] }).error, /ลิงก์กลุ่ม/)
   assert.match(buildJob({ items: [item], images: ['https://example.com/a.jpg'] }).error, /รูป/)
+  assert.match(buildJob({ items: [{ ...item, images: ['https://example.com/a.jpg'] }] }).error, /รูป/)
   assert.match(buildJob({ items: [{ ...item, text: '  ' }] }).error, /ว่าง/)
   assert.match(buildJob({ items: [] }).error, /เลือกกลุ่ม/)
 })
@@ -33,4 +44,20 @@ test('auto mode, queue order and cancel', () => {
   const cancelled = cancelJob(posted)
   assert.deepEqual(cancelled.items.map(i => i.status), ['posted', 'cancelled'])
   assert.equal(cancelled.state, 'cancelled')
+})
+
+test('track plan groups recent posts by group and drops bad or old ones', () => {
+  const now = 10 * 86400000
+  const { groups } = buildTrackPlan([
+    { key: 'a', groupUrl: 'https://www.facebook.com/groups/1/', code: 'SPS-A', postedAt: now - 86400000 },
+    { key: 'b', groupUrl: 'https://www.facebook.com/groups/1', code: 'SPS-B', postedAt: now },
+    { key: 'c', groupUrl: 'https://www.facebook.com/groups/2', code: 'SPS-A', postedAt: now - 9 * 86400000 },
+    { key: 'd', groupUrl: 'https://evil.com/groups/3', code: 'SPS-A', postedAt: now },
+    { key: 'e', groupUrl: 'https://www.facebook.com/groups/4', code: '', postedAt: now },
+  ], now)
+  assert.deepEqual(groups, [{ groupUrl: 'https://www.facebook.com/groups/1', posts: [
+    { key: 'a', code: 'SPS-A', postedAt: now - 86400000 },
+    { key: 'b', code: 'SPS-B', postedAt: now },
+  ] }])
+  assert.match(buildTrackPlan(null).error, /ไม่มี/)
 })

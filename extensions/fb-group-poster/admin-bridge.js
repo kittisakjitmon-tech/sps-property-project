@@ -4,7 +4,8 @@
 (() => {
   const PAGE = 'sps-admin'
   const EXT = 'sps-fb-extension'
-  const ALLOWED = new Set(['ping', 'start', 'cancel', 'status'])
+  const ALLOWED = new Set(['ping', 'start', 'cancel', 'status', 'scanGroups', 'track'])
+  const RELAY = new Set(['progress', 'scanResult', 'trackProgress', 'trackResult'])
   const version = chrome.runtime.getManifest().version
 
   const post = message => window.postMessage({ source: EXT, ...message }, location.origin)
@@ -26,7 +27,7 @@
   })
 
   chrome.runtime.onMessage.addListener(message => {
-    if (message?.type === 'progress') post({ type: 'progress', job: message.job })
+    if (RELAY.has(message?.type)) post(message)
   })
 
   document.documentElement.dataset.spsFbExtension = version

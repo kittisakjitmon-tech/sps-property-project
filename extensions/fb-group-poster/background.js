@@ -1,11 +1,14 @@
 /* global chrome */
-// Background worker: keeps the posting queue, opens one group tab at a time, hands the
-// Facebook tab its text and images, and reports progress to the admin page.
-// The worker can be stopped by Chrome at any time, so all state lives in chrome.storage.local
-// and the gap between groups uses chrome.alarms.
-import { FINAL, buildJob, cancelJob, nextQueuedIndex, randomDelaySec } from './job.js'
+// Background worker.
+// 1. Posting queue: opens one group tab at a time, hands the Facebook tab its text and images,
+//    and reports progress to the admin page. State lives in chrome.storage.local and the gap
+//    between groups uses chrome.alarms, because Chrome can stop this worker at any time.
+// 2. Reader: walks one window through Facebook pages to list the joined groups or to check
+//    how earlier posts are doing (approved, reactions, comments). Short runs, kept in memory.
+import { FINAL, buildJob, buildTrackPlan, cancelJob, nextQueuedIndex, randomDelaySec } from './job.js'
 
 const ALARM = 'sps-next-group'
+const DAILY_TRACK = 'sps-daily-track'
 const ADMIN_ORIGINS = new Set([
   'https://spspropertysolution.com',
   'https://www.spspropertysolution.com',
@@ -13,16 +16,23 @@ const ADMIN_ORIGINS = new Set([
   'https://sps-property.firebaseapp.com',
 ])
 const isAdminOrigin = origin => ADMIN_ORIGINS.has(origin) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin || '')
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+async function tellAdmin(message) {
+  const { adminTabId = null } = await chrome.storage.local.get('adminTabId')
+  if (adminTabId != null) chrome.tabs.sendMessage(adminTabId, message).catch(() => {})
+}
+
+// ── Posting queue ─────────────────────────────────────────────────────────────
 // One state change at a time, even when messages arrive together.
 let lock = Promise.resolve()
 function withJob(change) {
   const run = lock.then(async () => {
-    const { job = null, adminTabId = null } = await chrome.storage.local.get(['job', 'adminTabId'])
-    const result = await change(job, adminTabId)
+    const { job = null } = await chrome.storage.local.get('job')
+    const result = await change(job)
     if (result && 'job' in result) {
       await chrome.storage.local.set({ job: result.job })
-      notify(result.job, adminTabId)
+      notify(result.job)
     }
     return result
   })
@@ -30,15 +40,17 @@ function withJob(change) {
   return run
 }
 
-function notify(job, adminTabId) {
-  chrome.action.setBadgeText({ text: job?.state === 'running' || job?.state === 'waiting' ? String(job.items.filter(i => !FINAL.has(i.status)).length) : '' })
-  if (adminTabId != null) chrome.tabs.sendMessage(adminTabId, { type: 'progress', job: publicJob(job) }).catch(() => {})
+const isActive = job => job?.state === 'running' || job?.state === 'waiting'
+
+function notify(job) {
+  chrome.action.setBadgeText({ text: isActive(job) ? String(job.items.filter(i => !FINAL.has(i.status)).length) : '' })
+  tellAdmin({ type: 'progress', job: publicJob(job) })
 }
 
-// What the admin page sees: no tab ids.
+// What the admin page sees: no tab ids, no image lists.
 function publicJob(job) {
   if (!job) return null
-  return { ...job, items: job.items.map(({ tabId, ...item }) => { void tabId; return item }) }
+  return { ...job, items: job.items.map(({ tabId, images, ...item }) => { void tabId; return { ...item, imageCount: images?.length || 0 } }) }
 }
 
 async function openItem(job, index) {
@@ -57,8 +69,7 @@ async function advance(job) {
 
 function scheduleNext(job) {
   if (nextQueuedIndex(job) === -1) return { ...job, state: 'done', nextAt: null }
-  const delayMs = randomDelaySec(job) * 1000
-  const nextAt = Date.now() + delayMs
+  const nextAt = Date.now() + randomDelaySec(job) * 1000
   chrome.alarms.create(ALARM, { when: nextAt })
   return { ...job, state: 'waiting', nextAt }
 }
@@ -85,14 +96,121 @@ async function loadImages(urls) {
   }))
 }
 
+// ── Reader (joined groups, post tracking) ─────────────────────────────────────
+const reader = { running: '', aborted: false, windowId: null, tabId: null, request: null, resolve: null, reject: null }
+
+async function visit(url, request, { focused, timeout = 60000 } = {}) {
+  const done = new Promise((resolve, reject) => {
+    reader.resolve = resolve
+    reader.reject = reject
+    setTimeout(() => reject(new Error('หน้า Facebook ไม่ตอบกลับ')), timeout)
+  })
+  reader.request = request
+  if (reader.tabId == null) {
+    const win = await chrome.windows.create({ url, focused, width: 1200, height: 900 })
+    reader.windowId = win.id
+    reader.tabId = win.tabs[0].id
+  } else {
+    await chrome.tabs.update(reader.tabId, { url })
+  }
+  try {
+    return await done
+  } finally {
+    reader.request = null
+    reader.resolve = null
+    reader.reject = null
+  }
+}
+
+async function withReader(kind, run) {
+  const { job } = await chrome.storage.local.get('job')
+  if (isActive(job)) throw new Error('กำลังโพสอยู่ รอให้งานโพสเสร็จก่อน')
+  if (reader.running) throw new Error('กำลังอ่านข้อมูลจาก Facebook อยู่')
+  reader.running = kind
+  reader.aborted = false
+  try {
+    return await run()
+  } finally {
+    if (reader.windowId != null) chrome.windows.remove(reader.windowId).catch(() => {})
+    Object.assign(reader, { running: '', windowId: null, tabId: null })
+  }
+}
+
+async function scanGroups() {
+  try {
+    const result = await withReader('scan', () => visit('https://www.facebook.com/groups/joins/', { what: 'joins' }, { focused: true, timeout: 180000 }))
+    tellAdmin({ type: 'scanResult', ok: true, groups: result.groups || [] })
+  } catch (error) {
+    tellAdmin({ type: 'scanResult', ok: false, error: error.message })
+  }
+}
+
+// Visits each group's "your content" pages, then the post itself when it has comments.
+async function track(posts, { focused }) {
+  const plan = buildTrackPlan(posts)
+  if (plan.error) throw new Error(plan.error)
+  const total = plan.groups.reduce((n, g) => n + g.posts.length, 0)
+  const results = []
+  const report = async (result) => {
+    results.push({ ...result, checkedAt: Date.now() })
+    await chrome.storage.local.set({ trackResults: { at: Date.now(), results } })
+    tellAdmin({ type: 'trackProgress', done: results.length, total, result: results.at(-1) })
+  }
+
+  await withReader('track', async () => {
+    for (const group of plan.groups) {
+      if (reader.aborted) throw new Error('ปิดหน้าต่างก่อนอ่านเสร็จ')
+      const codes = [...new Set(group.posts.map(p => p.code))]
+      let published = {}
+      let pending = {}
+      try {
+        published = (await visit(`${group.groupUrl}/my_posted_content`, { what: 'content', codes }, { focused })).found || {}
+        const missing = codes.filter(code => !published[code])
+        if (missing.length) {
+          await sleep(1500 + Math.random() * 1500)
+          pending = (await visit(`${group.groupUrl}/my_pending_content`, { what: 'content', codes: missing }, { focused })).found || {}
+        }
+      } catch (error) {
+        for (const p of group.posts) await report({ key: p.key, status: 'error', error: error.message })
+        continue
+      }
+      for (const p of group.posts) {
+        const hit = published[p.code]
+        if (!hit) {
+          await report({ key: p.key, status: pending[p.code] ? 'pending' : 'not_found' })
+          continue
+        }
+        let comments = []
+        if (hit.postUrl && hit.comments > 0) {
+          await sleep(1500 + Math.random() * 1500)
+          comments = (await visit(hit.postUrl, { what: 'post' }, { focused }).catch(() => ({}))).comments || []
+        }
+        await report({ key: p.key, status: 'published', postUrl: hit.postUrl || '', reactions: hit.reactions ?? null, comments: hit.comments ?? null, shares: hit.shares ?? null, recentComments: comments })
+      }
+      await sleep(2000 + Math.random() * 2000)
+    }
+  })
+  return { total, results }
+}
+
+async function runTrack(posts, { focused }) {
+  try {
+    const { results } = await track(posts, { focused })
+    tellAdmin({ type: 'trackResult', ok: true, results })
+  } catch (error) {
+    tellAdmin({ type: 'trackResult', ok: false, error: error.message })
+  }
+}
+
 // ── Admin page ────────────────────────────────────────────────────────────────
 async function handleAdmin(message, sender) {
   if (!isAdminOrigin(sender.origin)) return { ok: false, error: 'หน้านี้ไม่ได้รับอนุญาต' }
   await chrome.storage.local.set({ adminTabId: sender.tab?.id ?? null })
+  const payload = message.payload || {}
 
   if (message.type === 'admin:status') {
-    const { job = null } = await chrome.storage.local.get('job')
-    return { ok: true, job: publicJob(job) }
+    const { job = null, trackResults = null, trackDaily = false } = await chrome.storage.local.get(['job', 'trackResults', 'trackDaily'])
+    return { ok: true, job: publicJob(job), reader: reader.running, trackResults, trackDaily }
   }
 
   if (message.type === 'admin:cancel') {
@@ -102,15 +220,34 @@ async function handleAdmin(message, sender) {
   }
 
   if (message.type === 'admin:start') {
-    const built = buildJob(message.payload)
+    if (reader.running) return { ok: false, error: 'กำลังอ่านข้อมูลจาก Facebook อยู่ รอสักครู่แล้วลองใหม่' }
+    const built = buildJob(payload)
     if (built.error) return { ok: false, error: built.error }
     const result = await withJob(async current => {
-      if (current && (current.state === 'running' || current.state === 'waiting')) return { busy: true }
+      if (isActive(current)) return { busy: true }
       await chrome.alarms.clear(ALARM)
       return { job: await advance(built.job) }
     })
     if (result.busy) return { ok: false, error: 'ยังมีงานโพสค้างอยู่ กด "หยุด" ก่อนเริ่มงานใหม่' }
     return { ok: true, job: publicJob(result.job) }
+  }
+
+  if (message.type === 'admin:scanGroups') {
+    if (reader.running) return { ok: false, error: 'กำลังอ่านข้อมูลจาก Facebook อยู่' }
+    scanGroups()
+    return { ok: true }
+  }
+
+  if (message.type === 'admin:track') {
+    // Remember the list (and the daily switch) so the daily alarm can check without the page.
+    const daily = Boolean(payload.daily)
+    await chrome.storage.local.set({ trackPosts: payload.posts || [], trackDaily: daily })
+    if (daily) chrome.alarms.create(DAILY_TRACK, { periodInMinutes: 24 * 60, delayInMinutes: 24 * 60 })
+    else chrome.alarms.clear(DAILY_TRACK)
+    if (!payload.runNow) return { ok: true }
+    if (reader.running) return { ok: false, error: 'กำลังอ่านข้อมูลจาก Facebook อยู่' }
+    runTrack(payload.posts || [], { focused: true })
+    return { ok: true }
   }
   return { ok: false, error: 'ไม่รู้จักคำสั่ง' }
 }
@@ -128,21 +265,32 @@ async function handleFacebook(message, sender) {
   if (tabId == null) return null
 
   if (message.type === 'fb:getTask') {
+    if (tabId === reader.tabId && reader.request) return { read: reader.request }
     const result = await withJob(job => {
       const index = job?.items.findIndex(item => item.tabId === tabId && item.status === 'opening') ?? -1
       if (index === -1) return { task: null }
       const items = job.items.map((it, i) => (i === index ? { ...it, status: 'filling' } : it))
-      return { job: { ...job, items }, task: { index, text: job.items[index].text, mode: job.mode, groupName: job.items[index].groupName } }
+      const item = job.items[index]
+      return { job: { ...job, items }, task: { index, text: item.text, mode: job.mode, groupName: item.groupName, propertyCode: item.propertyCode, imageUrls: item.images } }
     })
     if (!result.task) return { task: null }
     try {
-      const { job } = await chrome.storage.local.get('job')
-      return { task: { ...result.task, images: await loadImages(job.images) } }
+      const { imageUrls, ...task } = result.task
+      return { task: { ...task, images: await loadImages(imageUrls) } }
     } catch (error) {
       await withJob(job => ({ job: finishItem(job, result.task.index, 'failed', error.message) }))
       return { task: null, error: error.message }
     }
   }
+
+  if (message.type === 'fb:readResult') {
+    if (tabId !== reader.tabId || !reader.resolve) return null
+    if (message.error) reader.reject(new Error(message.error))
+    else reader.resolve(message.data || {})
+    return { ok: true }
+  }
+
+  if (message.type === 'fb:heartbeat') return { ok: true }
 
   if (message.type === 'fb:result') {
     const { status, error = '' } = message
@@ -171,13 +319,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true
 })
 
-chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name !== ALARM) return
-  withJob(async job => (job?.state === 'waiting' ? { job: await advance(job) } : null))
+chrome.alarms.onAlarm.addListener(async alarm => {
+  if (alarm.name === ALARM) {
+    withJob(async job => (job?.state === 'waiting' ? { job: await advance(job) } : null))
+  }
+  if (alarm.name === DAILY_TRACK) {
+    const { trackPosts = [] } = await chrome.storage.local.get('trackPosts')
+    if (trackPosts.length && !reader.running) runTrack(trackPosts, { focused: false })
+  }
 })
 
-// A group tab closed before it finished counts as skipped.
 chrome.tabs.onRemoved.addListener(tabId => {
+  // Closing the reader window stops the run.
+  if (tabId === reader.tabId) {
+    reader.aborted = true
+    reader.reject?.(new Error('ปิดหน้าต่างก่อนอ่านเสร็จ'))
+  }
+  // A group tab closed before it finished counts as skipped.
   withJob(job => {
     const index = job?.items.findIndex(item => item.tabId === tabId && !FINAL.has(item.status)) ?? -1
     if (index === -1 || job.state === 'cancelled') return null

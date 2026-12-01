@@ -17,12 +17,13 @@ const time = ms => new Date(ms).toLocaleTimeString('th-TH', { hour: '2-digit', m
 export default function JobProgress({ job, active, onCancel, cancelling }) {
   if (!job) return null
   const posted = job.items.filter(item => item.status === 'posted').length
+  const houses = [...new Set(job.items.map(item => item.propertyCode || job.meta?.propertyCode).filter(Boolean))]
   return (
     <section aria-labelledby="job-progress" className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="job-progress" className="font-semibold text-slate-900">
           {active ? 'กำลังโพส' : 'งานล่าสุด'} · โพสแล้ว {posted}/{job.items.length}
-          {job.meta?.propertyCode && <span className="ml-1 font-normal text-slate-500">({job.meta.propertyCode})</span>}
+          {houses.length > 0 && <span className="ml-1 font-normal text-slate-500">({houses.join(', ')})</span>}
         </h2>
         {active && (
           <button type="button" onClick={onCancel} disabled={cancelling} className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-red-600 px-4 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-60 focus-visible:outline focus-visible:outline-2 focus-visible:outline-red-800">
@@ -40,7 +41,10 @@ export default function JobProgress({ job, active, onCancel, cancelling }) {
           const status = STATUS[item.status] || { label: item.status, tone: 'bg-slate-100' }
           return (
             <li key={`${item.groupUrl}-${index}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-              <span className="min-w-0 truncate">{index + 1}. {item.groupName}</span>
+              <span className="min-w-0 truncate">
+                {index + 1}. {item.groupName}
+                {(item.propertyCode || job.meta?.propertyCode) && <span className="text-slate-500"> ← {item.propertyCode || job.meta.propertyCode}</span>}
+              </span>
               <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${status.tone}`}>{status.label}</span>
               {item.error && <span className="w-full text-xs text-red-700">{item.error}</span>}
             </li>

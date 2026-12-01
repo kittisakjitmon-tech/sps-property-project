@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { Link, useLocation } from 'react-router-dom'
 import { AlertTriangle, ArrowLeft, Check, CheckCircle2, Copy, Download, Loader2, RefreshCw } from 'lucide-react'
 import { useExtensionBridge } from './useExtensionBridge'
 import { EXTENSION_FOLDER, EXTENSION_VERSION, useExtensionDownload } from './useExtensionDownload'
@@ -12,6 +12,7 @@ const SECTIONS = [
   { id: 'download', title: 'ดาวน์โหลด' },
   { id: 'install', title: 'ติดตั้งใน Chrome' },
   { id: 'usage', title: 'วิธีโพสลงกลุ่ม' },
+  { id: 'tracking', title: 'ประวัติและติดตามโพส' },
   { id: 'update', title: 'อัปเดตเวอร์ชันใหม่' },
   { id: 'safety', title: 'ข้อควรระวัง' },
   { id: 'faq', title: 'แก้ปัญหา' },
@@ -101,11 +102,25 @@ const FAQ = [
     q: 'ปิดหน้าหลังบ้านไปแล้ว งานยังทำต่อไหม',
     a: 'ทำต่อ ตราบใดที่ Chrome ยังเปิดอยู่ ดูสถานะได้จากไอคอน Extension มุมขวาบน แต่ "โพสล่าสุด" ของกลุ่มจะบันทึกเมื่อเปิดหน้าโพสอีกครั้ง',
   },
+  {
+    q: 'ดึงกลุ่มจาก Facebook ได้ไม่ครบ',
+    a: 'หน้า "กลุ่มของคุณ" ของเฟสบุคโหลดรายชื่อทีละส่วน ถ้าเน็ตช้าอาจได้ไม่ครบ กดดึงใหม่อีกครั้งได้ กลุ่มที่มีในระบบแล้วจะไม่ถูกเพิ่มซ้ำ หรือเพิ่มกลุ่มที่ขาดด้วยลิงก์เอง',
+  },
+  {
+    q: 'ตรวจสถานะแล้วขึ้น "ไม่พบโพส" ทั้งที่โพสอยู่',
+    a: 'ระบบหาโพสจากรหัสบ้าน (เช่น SPS-TW-12) ในข้อความ ถ้าลบบรรทัด "รหัสทรัพย์" ออกจากข้อความก่อนโพส ระบบจะหาโพสนั้นไม่เจอ ควรเก็บรหัสบ้านไว้ในข้อความเสมอ',
+  },
 ]
 
 export default function ExtensionGuidePage() {
   const bridge = useExtensionBridge()
   const { download, status } = useExtensionDownload()
+  const { hash } = useLocation()
+
+  // Links such as guide#update land on that section (the router does not scroll by itself).
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView()
+  }, [hash])
 
   return (
     <div className="mx-auto max-w-4xl space-y-4 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
@@ -174,15 +189,16 @@ export default function ExtensionGuidePage() {
       <Section id="usage">
         <Steps>
           <Steps.Item n={1} title="เพิ่มกลุ่ม (ทำครั้งแรกครั้งเดียว)">
-            <p>ที่หน้า <Link to={POSTING_PATH} className="text-blue-900 underline">โพสลงกลุ่ม Facebook</Link> ขั้นที่ 4 ใส่ชื่อกลุ่มและลิงก์กลุ่ม เช่น <Code>https://www.facebook.com/groups/123456</Code> แล้วกด &quot;เพิ่มกลุ่ม&quot; รายชื่อนี้ใช้ร่วมกันทั้งทีม</p>
+            <p>ที่หน้า <Link to={POSTING_PATH} className="text-blue-900 underline">โพสลงกลุ่ม Facebook</Link> ขั้นที่ 3 กด <strong>&quot;ดึงกลุ่มจาก Facebook ของฉัน&quot;</strong> Extension จะเปิดหน้าต่างใหม่ รวบรวมรายชื่อกลุ่มที่บัญชีนี้เข้าร่วมไว้ แล้วปิดเอง จากนั้นพิมพ์กรองชื่อ (เช่น &quot;บ้าน&quot;) ติ๊กกลุ่มที่ต้องการ แล้วกด &quot;เพิ่มกลุ่มที่เลือก&quot;</p>
+            <p>หรือเพิ่มทีละกลุ่มด้วยชื่อและลิงก์ เช่น <Code>https://www.facebook.com/groups/123456</Code> ก็ได้ รายชื่อกลุ่มใช้ร่วมกันทั้งทีม</p>
           </Steps.Item>
-          <Steps.Item n={2} title="เลือกบ้านและรูป">
-            <p>ค้นหาบ้านด้วยรหัสหรือชื่อ ระบบจะเลือกรูปให้สูงสุด 10 รูป กดที่รูปเพื่อเลือกหรือเอาออก</p>
+          <Steps.Item n={2} title="เลือกบ้าน (ได้หลายหลัง)">
+            <p>ค้นหาด้วยรหัสหรือชื่อแล้วเลือกได้สูงสุด 10 หลัง แต่ละบ้านมีแท็บของตัวเอง ใช้เลือกรูป (สูงสุด 10 รูป) และแก้ข้อความที่ระบบร่างให้</p>
           </Steps.Item>
-          <Steps.Item n={3} title="ตรวจข้อความ">
-            <p>ระบบร่างข้อความจากข้อมูลบ้านให้ แก้ไขได้ตามต้องการ แนะนำให้เปิด &quot;สลับประโยคเปิดแต่ละกลุ่ม&quot; ไว้ ข้อความจะได้ไม่ซ้ำกันทุกกลุ่ม</p>
+          <Steps.Item n={3} title="ดูแผนการโพส">
+            <p>ระบบกระจายบ้านไปตามกลุ่มที่เลือก <strong>แต่ละกลุ่มได้ 1 โพส</strong> โดยเลือกบ้านที่ยังไม่เคยลงกลุ่มนั้น หรือลงไปนานที่สุดก่อน และสลับบ้านไม่ให้ซ้ำกัน ในตารางแผนเปลี่ยนบ้านของแต่ละกลุ่มได้ และกด &quot;ดู/แก้ข้อความของกลุ่มนี้&quot; เพื่อแก้เฉพาะกลุ่มได้</p>
           </Steps.Item>
-          <Steps.Item n={4} title="เลือกกลุ่มและโหมด แล้วกด &quot;เริ่มโพส&quot;">
+          <Steps.Item n={4} title="เลือกโหมด แล้วกด &quot;เริ่มโพส&quot;">
             <p><strong>กึ่งออโต้ (แนะนำ):</strong> ระบบเปิดกลุ่ม กรอกข้อความ แนบรูป แล้วรอคุณกด &quot;โพสต์&quot; เอง</p>
             <p><strong>ออโต้:</strong> ระบบกด &quot;โพสต์&quot; ให้แล้วปิดแท็บเอง</p>
           </Steps.Item>
@@ -190,9 +206,28 @@ export default function ExtensionGuidePage() {
             <p>ด้านล่างหน้ากลุ่มมีแถบสีเข้มของ SPS ใช้กด &quot;โพสแล้ว ไปกลุ่มถัดไป&quot;, &quot;ข้ามกลุ่มนี้&quot; หรือ &quot;หยุดทั้งหมด&quot; ระหว่างกลุ่มระบบจะรอตามเวลาที่ตั้งไว้ อย่าปิด Chrome จนกว่างานจะเสร็จ</p>
           </Steps.Item>
           <Steps.Item n={6} title="ดูผล">
-            <p>หน้าโพสแสดงสถานะทุกกลุ่ม (โพสแล้ว / ข้าม / ไม่สำเร็จ พร้อมเหตุผล) และรายชื่อกลุ่มจะแสดงว่าโพสล่าสุดเมื่อไหร่ ด้วยบ้านหลังไหน</p>
+            <p>หน้าโพสแสดงสถานะทุกโพส เช่น &quot;บ้านมือสองชลบุรี ← SPS-TW-12 · โพสแล้ว&quot; (หรือข้าม / ไม่สำเร็จ พร้อมเหตุผล) และรายชื่อกลุ่มจะแสดงว่าโพสล่าสุดเมื่อไหร่ ด้วยบ้านหลังไหน</p>
           </Steps.Item>
         </Steps>
+      </Section>
+
+      <Section id="tracking">
+        <p className="text-sm text-slate-700">กด &quot;ประวัติและติดตามโพส&quot; ที่หน้าโพสลงกลุ่ม จะเห็นทุกโพส: บ้านไหนลงกลุ่มไหน เมื่อไหร่ และผลเป็นอย่างไร ค้นหาด้วยรหัสบ้าน (&quot;บ้านนี้ลงกลุ่มไหนแล้วบ้าง&quot;) หรือชื่อกลุ่มได้ และมีตารางสรุปรายบ้าน</p>
+        <Steps>
+          <Steps.Item n={1} title="อัปเดตสถานะโพส">
+            <p>กด &quot;อัปเดตสถานะโพสตอนนี้&quot; Extension จะเปิดหน้าต่าง Facebook แยก แล้วตรวจโพสจาก 7 วันล่าสุดทีละกลุ่ม ผ่านหน้า &quot;เนื้อหาของคุณ&quot; ของแต่ละกลุ่ม อย่าปิดหน้าต่างนั้นจนกว่าจะเสร็จ</p>
+          </Steps.Item>
+          <Steps.Item n={2} title="อ่านผล">
+            <p>แต่ละโพสจะขึ้นว่า <strong>เผยแพร่แล้ว</strong>, <strong>รอแอดมินกลุ่มอนุมัติ</strong> หรือ <strong>ไม่พบโพส</strong> (มักแปลว่าถูกปฏิเสธหรือถูกลบ) พร้อมจำนวนรีแอค คอมเมนต์ แชร์ และลิงก์เปิดโพส</p>
+          </Steps.Item>
+          <Steps.Item n={3} title="ตามคอมเมนต์ลูกค้า">
+            <p>โพสที่มีคอมเมนต์ใหม่จะขึ้นป้ายสีน้ำเงิน กด &quot;ดูคอมเมนต์ล่าสุด&quot; แล้วกด &quot;เปิดโพส&quot; ไปตอบในเฟสบุค ตอบเสร็จกด &quot;ตอบแล้ว / อ่านแล้ว&quot; ป้ายจะหายไปจนกว่าจะมีคอมเมนต์ใหม่</p>
+          </Steps.Item>
+          <Steps.Item n={4} title="ตรวจอัตโนมัติวันละครั้ง (ไม่บังคับ)">
+            <p>ติ๊ก &quot;ตรวจอัตโนมัติวันละครั้ง&quot; แล้ว Extension จะตรวจเองทุก 24 ชั่วโมงเมื่อ Chrome เปิดอยู่ ผลจะบันทึกเข้าระบบเมื่อเปิดหน้าประวัติครั้งถัดไป</p>
+          </Steps.Item>
+        </Steps>
+        <p className="text-xs text-slate-500">ยอดคนเห็นโพสดูไม่ได้ เพราะเฟสบุคให้ดูเฉพาะแอดมินกลุ่ม และถ้าเฟสบุคเปลี่ยนหน้าตาเว็บ ตัวเลขบางอย่างอาจอ่านไม่ได้ชั่วคราว</p>
       </Section>
 
       <Section id="update">
