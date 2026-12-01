@@ -12,6 +12,8 @@ const PropertyForm = lazy(() => import('./admin/PropertyForm'))
 const LeadsInbox = lazy(() => import('./admin/LeadsInbox'))
 const MessengerInbox = lazy(() => import('./admin/MessengerInbox'))
 const AdMappingsPage = lazy(() => import('./admin/AdMappingsPage'))
+const FbGroupPostingPage = lazy(() => import('./features/fb-group-posting/FbGroupPostingPage'))
+const ExtensionGuidePage = lazy(() => import('./features/fb-group-posting/ExtensionGuidePage'))
 const HeroSlidesAdmin = lazy(() => import('./admin/HeroSlidesAdmin'))
 const HomepageSectionsAdmin = lazy(() => import('./admin/HomepageSectionsAdmin'))
 const PopularLocationsAdmin = lazy(() => import('./admin/PopularLocationsAdmin'))
@@ -68,6 +70,8 @@ function App() {
           <Route path="leads" element={<LeadsInbox />} />
           <Route path="messenger" element={<MessengerInbox />} />
           <Route path="ad-mappings" element={<AdMappingsPage />} />
+          <Route path="fb-group-posting" element={<FbGroupPostingPage />} />
+          <Route path="fb-group-posting/guide" element={<ExtensionGuidePage />} />
           <Route path="hero-slides" element={<HeroSlidesAdmin />} />
           <Route path="homepage-sections" element={<HomepageSectionsAdmin />} />
           <Route path="popular-locations" element={<PopularLocationsAdmin />} />

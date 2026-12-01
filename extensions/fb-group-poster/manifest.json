@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "SPS โพสกลุ่ม Facebook",
+  "version": "1.0.0",
+  "description": "รับโพสจากหลังบ้าน SPS แล้วโพสลงกลุ่ม Facebook ด้วยบัญชีที่ล็อกอินอยู่ใน Chrome นี้",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage", "alarms", "tabs"],
+  "host_permissions": [
+    "https://www.facebook.com/*",
+    "https://web.facebook.com/*",
+    "https://res.cloudinary.com/*",
+    "https://firebasestorage.googleapis.com/*",
+    "https://storage.googleapis.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://spspropertysolution.com/*",
+        "https://www.spspropertysolution.com/*",
+        "https://sps-property.web.app/*",
+        "https://sps-property.firebaseapp.com/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": ["admin-bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.facebook.com/*", "https://web.facebook.com/*"],
+      "js": ["facebook.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "SPS โพสกลุ่ม Facebook",
+    "default_popup": "popup.html"
+  }
+}

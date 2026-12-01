@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <title>SPS โพสกลุ่ม Facebook</title>
+  <style>
+    body{width:300px;margin:0;padding:14px;font:13px/1.5 system-ui,sans-serif;color:#0f172a}
+    h1{font-size:14px;margin:0 0 8px}
+    ul{list-style:none;margin:8px 0;padding:0;max-height:260px;overflow:auto}
+    li{display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid #e2e8f0}
+    .muted{color:#64748b}
+    button{width:100%;min-height:44px;margin-top:8px;border:0;border-radius:8px;background:#b91c1c;color:#fff;font:inherit;cursor:pointer}
+    button:focus-visible{outline:2px solid #2563eb;outline-offset:2px}
+    [hidden]{display:none}
+  </style>
+</head>
+<body>
+  <h1>SPS โพสกลุ่ม Facebook</h1>
+  <p id="summary" class="muted">ยังไม่มีงานโพส เริ่มงานได้จากหลังบ้าน เมนู "โพสลงกลุ่ม Facebook"</p>
+  <ul id="items"></ul>
+  <button id="stop" type="button" hidden>หยุดทั้งหมด</button>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>
