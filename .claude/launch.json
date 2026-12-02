@@ -6,6 +6,13 @@
       "runtimeExecutable": "node",
       "runtimeArgs": ["/Users/mac/Downloads/ภาพบ้านทั้งหมด/.fill-server.cjs"],
       "port": 5199
+    },
+    {
+      "name": "admin-dev",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev", "--", "--host", "127.0.0.1", "--port", "5173", "--strictPort"],
+      "port": 5173,
+      "url": "http://localhost:5173"
     }
   ]
 }
