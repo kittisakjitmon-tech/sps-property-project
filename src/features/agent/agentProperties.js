@@ -29,3 +29,24 @@ export function filterAgentProperties(properties, filters, typeLabel) {
     (!filters.deal || property.listingType === filters.deal) && (!filters.condition || property.propertyCondition === filters.condition))
   return sortProperties(filterByBudget(matches, filters.min, filters.max), filters.sort, typeLabel)
 }
+
+// Agents see a price band, never the exact figure: 2,350,000 → "2.xx ล้าน", 850,000 → "8xx,xxx บาท".
+const maskDigits = value => {
+  const text = Math.floor(value).toLocaleString('en-US')
+  let first = true
+  return text.replace(/\d/g, digit => first ? (first = false, digit) : 'x')
+}
+const roughAmount = (value, rental) => !rental && value >= 1000000 ? `${Math.floor(value / 1000000)}.xx` : maskDigits(value)
+
+export function agentPrice(property) {
+  const lower = Number(property.price), upper = Number(property.priceMax)
+  if (property.price == null || property.price === '' || !Number.isFinite(lower) || lower <= 0) return 'สอบถามราคา'
+  const rental = property.listingType === 'rent' || property.isRental === true
+  const unit = value => !rental && value >= 1000000 ? 'ล้าน' : 'บาท'
+  const suffix = rental ? '/เดือน' : ''
+  const low = roughAmount(lower, rental)
+  if (!Number.isFinite(upper) || upper <= lower) return `${low} ${unit(lower)}${suffix}`
+  const high = roughAmount(upper, rental)
+  if (high === low) return `${low} ${unit(lower)}${suffix}`
+  return unit(lower) === unit(upper) ? `${low}–${high} ${unit(upper)}${suffix}` : `${low} ${unit(lower)}–${high} ${unit(upper)}${suffix}`
+}
