@@ -46,3 +46,8 @@ functions/.env
 *.sw?
 .continueignore
 .env
+
+# local env files
+.env
+.env.local
+functions/.env
