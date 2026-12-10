@@ -1,4 +1,10 @@
-SPS Property Solution
+# SPS Property
+
+A property listing website and admin back office for the SPS Property team in Chonburi, Thailand. Customers search listings on a map, save favorites and send inquiries. Staff manage listings, photos, the home page, articles, leads and users. Built with React, Vite and Firebase, with Longdo Map for maps and nearby places.
+
+The newer Next.js version of the public site is [sps-property-chonburi-nextjs](https://github.com/kittisakjitmon-tech/sps-property-chonburi-nextjs), which is [live here](https://sps-property-nextjs.vercel.app).
+
+The rest of this document is in Thai.
 
 ระบบบริหารจัดการอสังหาริมทรัพย์ (Property Listing & Management) สำหรับทีม SPS เน้นการใช้งานจริง ทั้งฝั่งลูกค้า (Public) และฝั่งแอดมิน (Admin) ทำงานบน Firebase + Vite + React และเชื่อมต่อแผนที่ด้วย Longdo Map
 
@@ -89,7 +95,7 @@ SPS Property Solution
 
 ```bash
 git clone https://github.com/kittisakjitmon-tech/sps-property-project.git
-cd sps-property
+cd sps-property-project
 ```
 
 ### 3. ติดตั้ง dependencies
