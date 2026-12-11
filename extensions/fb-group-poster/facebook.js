@@ -6,7 +6,7 @@
   if (window.__spsFbPoster) return
   window.__spsFbPoster = true
 
-  const { sleep, visible, waitFor, isEnabled, paste, insertText, toFile, banner, taskBanner, report, getTask } = globalThis.__sps
+  const { sleep, visible, waitFor, findButton, isEnabled, paste, insertText, toFile, setFiles, banner, taskBanner, report, getTask } = globalThis.__sps
 
   // Facebook changes class names often; match on roles and visible words (Thai and English).
   const TRIGGER = /เขียนอะไรสักหน่อย|สร้างโพสต์สาธารณะ|คุณคิดอะไรอยู่|Write something|Create a public post|What's on your mind/i
@@ -57,17 +57,85 @@
     if (!(await waitFor(() => previewCount(dialog) > before, { timeout: 8000 }))) throw new Error('แนบรูปไม่สำเร็จ')
   }
 
+  // ── Page posts: Meta Business Suite composer (posts as the Page from the personal profile) ──
+  const ADD_MEDIA = /^(เพิ่มรูปภาพ\/วิดีโอ|Add photo\/video|Add photos?\/videos?)$/i
+  const UPLOAD_FROM_COMPUTER = /อัปโหลดจาก(เดสก์ท็อป|คอมพิวเตอร์)|Upload from (desktop|computer)/i
+  const PUBLISH = /^(เผยแพร่|Publish)$/i
+  const PUBLISHED = /เผยแพร่โพสต์(ของคุณ)?แล้ว|โพสต์ของคุณ(ได้รับการ)?เผยแพร่แล้ว|(post|it) (was|has been) published|Your post is (live|published)/i
+
+  const pageEditor = () => [...document.querySelectorAll('[contenteditable="true"][role="combobox"], [contenteditable="true"][role="textbox"]')].find(visible)
+  const imageInput = () => [...document.querySelectorAll('input[type="file"]')].find(input => !input.accept || /image/.test(input.accept))
+  const mediaCount = () => document.querySelectorAll('img[src^="blob:"], img[src*="scontent"][alt=""], [aria-label*="ลบรูป"], [aria-label*="Remove photo"]').length
+
+  async function runPage(task, ui) {
+    ui.say(`${task.propertyCode ? `${task.propertyCode} → ` : ''}เปิดหน้าสร้างโพสของเพจ ${task.groupName}…`)
+    const box = await waitFor(pageEditor, { timeout: 40000 })
+    if (!box) throw new Error('ไม่พบช่องเขียนโพสใน Meta Business Suite (บัญชีนี้เป็นผู้ดูแลเพจหรือยัง?)')
+    await sleep(1500)
+    ui.say('ใส่ข้อความ…')
+    await insertText(box, task.text)
+
+    if (task.images.length) {
+      ui.say(`แนบรูป ${task.images.length} รูป…`)
+      const before = mediaCount()
+      let input = imageInput()
+      if (!input) {
+        findButton(ADD_MEDIA)?.click()
+        input = await waitFor(imageInput, { timeout: 4000 })
+      }
+      if (!input) {
+        // A menu ("upload from desktop" / "from the Page's photos") may come first.
+        findButton(UPLOAD_FROM_COMPUTER)?.click()
+        input = await waitFor(imageInput, { timeout: 6000 })
+      }
+      if (!input) throw new Error('แนบรูปไม่สำเร็จ (ไม่พบช่องแนบรูปใน Business Suite)')
+      setFiles(input, task.images.map(toFile))
+      await waitFor(() => mediaCount() > before, { timeout: 15000, interval: 800 })
+      // Uploads finish in the background: give each photo a moment.
+      await sleep(3000 + task.images.length * 1500)
+    }
+
+    const publish = await waitFor(() => { const b = findButton(PUBLISH); return isEnabled(b) ? b : null }, { timeout: 120000, interval: 1000 })
+    if (!publish) throw new Error('ปุ่มเผยแพร่ไม่พร้อม (รูปอัปโหลดไม่เสร็จ?)')
+    if (!box.innerText.includes(task.text.trim().slice(0, 20))) throw new Error('ข้อความหายจากช่องโพส ลองใหม่อีกครั้ง')
+
+    const done = () => PUBLISHED.test(document.body.innerText) || !location.pathname.includes('/composer') || !box.isConnected
+    if (task.mode === 'auto') {
+      await sleep(1000 + Math.random() * 2000)
+      ui.say('กดเผยแพร่…')
+      publish.click()
+      if (!(await waitFor(done, { timeout: 120000, interval: 1000 }))) throw new Error('กดเผยแพร่แล้วไม่เห็นว่าโพสสำเร็จ ตรวจในเพจอีกครั้ง')
+      report('posted')
+      ui.say('โพสแล้ว แท็บนี้จะปิดเอง')
+      return
+    }
+    report('waiting_user')
+    ui.say('ตรวจข้อความและรูป แล้วกด "เผยแพร่" เอง')
+    ui.showDone(true)
+    if (await waitFor(done, { timeout: 30 * 60 * 1000, interval: 1000 })) {
+      report('posted')
+      ui.say('โพสแล้ว ปิดแท็บนี้ได้เลย')
+      ui.showDone(false)
+    }
+  }
+
   async function run(task) {
     const ui = taskBanner()
-    const onPage = task.channel === 'fb_page'
+    if (task.channel === 'fb_page') {
+      try {
+        await runPage(task, ui)
+      } catch (error) {
+        report('failed', error.message)
+        ui.say(`ไม่สำเร็จ: ${error.message}`)
+      }
+      return
+    }
 
     try {
-      ui.say(`${task.propertyCode ? `${task.propertyCode} → ` : ''}เปิดช่องโพสใน${onPage ? 'เพจ' : 'กลุ่ม'} ${task.groupName}…`)
+      ui.say(`${task.propertyCode ? `${task.propertyCode} → ` : ''}เปิดช่องโพสในกลุ่ม ${task.groupName}…`)
       const trigger = await waitFor(findTrigger, { timeout: 25000 })
       if (!trigger) {
-        throw new Error(onPage
-          ? 'ไม่พบช่องเขียนโพสบนเพจ (สลับ Facebook เป็นโปรไฟล์ของเพจก่อน แล้วลองใหม่)'
-          : 'ไม่พบช่องเขียนโพส (ยังไม่ได้เข้าร่วมกลุ่ม หรือกลุ่มปิดการโพส?)')
+        throw new Error('ไม่พบช่องเขียนโพส ตรวจว่า Facebook ใช้โปรไฟล์ส่วนตัวที่เข้าร่วมกลุ่มนี้ (ไม่ได้สลับเป็นเพจ) และกลุ่มเปิดให้โพส')
       }
       trigger.click()
       const composer = await waitFor(findComposer, { timeout: 15000 })

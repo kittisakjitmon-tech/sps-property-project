@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SPS โพสกลุ่ม/เพจ Facebook, Instagram, TikTok",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "รับโพสจากหลังบ้าน SPS แล้วโพสลงกลุ่มหรือเพจ Facebook, Instagram และ TikTok ด้วยบัญชีที่ล็อกอินอยู่ใน Chrome นี้",
   "minimum_chrome_version": "120",
   "permissions": [
@@ -12,6 +12,7 @@
   "host_permissions": [
     "https://www.facebook.com/*",
     "https://web.facebook.com/*",
+    "https://business.facebook.com/*",
     "https://www.instagram.com/*",
     "https://www.tiktok.com/*",
     "https://res.cloudinary.com/*",
@@ -40,7 +41,8 @@
     {
       "matches": [
         "https://www.facebook.com/*",
-        "https://web.facebook.com/*"
+        "https://web.facebook.com/*",
+        "https://business.facebook.com/*"
       ],
       "js": [
         "common.js",

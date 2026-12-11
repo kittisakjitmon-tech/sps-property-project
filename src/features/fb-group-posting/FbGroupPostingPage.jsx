@@ -1,7 +1,7 @@
 import { useId, useMemo, useReducer, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BookOpen, History, Send, Users } from 'lucide-react'
-import { CHANNELS, INSTAGRAM_URL, TIKTOK_URL, isPageUrl } from '../../../extensions/fb-group-poster/job.js'
+import { CHANNELS, INSTAGRAM_URL, PAGE_ID, TIKTOK_URL, pageComposerUrl } from '../../../extensions/fb-group-poster/job.js'
 import PropertyPicker from '../../admin/messenger/PropertyPicker'
 import { toPropertyOption } from '../../admin/messenger/propertySearch'
 import ChannelPicker from './ChannelPicker'
@@ -59,7 +59,7 @@ export default function FbGroupPostingPage() {
   // Non-group targets use the channel as their id, so history rotates houses for them too.
   const targets = [
     ...(channels.has('fb_group') ? groups.filter(group => selectedGroups.has(group.id)).map(g => ({ id: g.id, name: g.name, url: g.url, channel: 'fb_group' })) : []),
-    ...(channels.has('fb_page') ? [{ id: 'fb_page', name: page.name.trim() || CHANNELS.fb_page.label, url: page.url, channel: 'fb_page' }] : []),
+    ...(channels.has('fb_page') ? [{ id: 'fb_page', name: page.name.trim() || CHANNELS.fb_page.label, url: pageComposerUrl(page.id), channel: 'fb_page' }] : []),
     ...(channels.has('instagram') ? [{ id: 'instagram', name: CHANNELS.instagram.label, url: INSTAGRAM_URL, channel: 'instagram' }] : []),
     ...(channels.has('tiktok') ? [{ id: 'tiktok', name: CHANNELS.tiktok.label, url: TIKTOK_URL, channel: 'tiktok' }] : []),
   ]
@@ -128,7 +128,7 @@ export default function FbGroupPostingPage() {
   async function start() {
     setError('')
     if (!drafts.houses.length) return setError('เลือกบ้านที่จะโพสก่อน')
-    if (channels.has('fb_page') && !isPageUrl(page.url)) return setError('ใส่ลิงก์เพจ Facebook ให้ถูกต้อง')
+    if (channels.has('fb_page') && !PAGE_ID.test(page.id)) return setError('ใส่ Page ID ของเพจ Facebook (ตัวเลข)')
     if (!rows.length) return setError('เลือกกลุ่มหรือช่องทางอย่างน้อย 1 ที่')
     if (rows.some(row => !row.text.trim())) return setError('มีปลายทางที่ข้อความว่าง')
     const noPhoto = rows.find(row => CHANNELS[row.channel].needsImages && !row.images.length)

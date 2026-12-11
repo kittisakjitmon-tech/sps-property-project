@@ -5,9 +5,9 @@ const PAGE_KEY = 'sps-post-fb-page'
 function readPage() {
   try {
     const saved = JSON.parse(localStorage.getItem(PAGE_KEY) || '{}')
-    return { name: String(saved.name || ''), url: String(saved.url || '') }
+    return { name: String(saved.name || ''), id: String(saved.id || '') }
   } catch {
-    return { name: '', url: '' }
+    return { name: '', id: '' }
   }
 }
 

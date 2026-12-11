@@ -14,12 +14,17 @@ export const CHANNELS = {
 export const INSTAGRAM_URL = 'https://www.instagram.com/'
 export const TIKTOK_URL = 'https://www.tiktok.com/tiktokstudio/upload?from=webapp'
 
-/** A Facebook Page link (not a group), e.g. https://www.facebook.com/mypage or …/profile.php?id=123. */
+// Page posts go through Meta Business Suite's composer, which posts as the Page while Facebook
+// stays on the personal profile (the one that is a member of the groups).
+export const PAGE_ID = /^\d{5,20}$/
+export const pageComposerUrl = pageId => `https://business.facebook.com/latest/composer?asset_id=${pageId}`
+
+/** The Business Suite composer link for one Page. */
 export function isPageUrl(value) {
   try {
     const url = new URL(value)
-    return url.protocol === 'https:' && /^(www|web)\.facebook\.com$/.test(url.hostname)
-      && url.pathname.length > 1 && !/^\/(groups|share|watch|marketplace|events)\b/.test(url.pathname)
+    return url.origin === 'https://business.facebook.com' && url.pathname === '/latest/composer'
+      && PAGE_ID.test(url.searchParams.get('asset_id') || '')
   } catch {
     return false
   }
@@ -27,7 +32,7 @@ export function isPageUrl(value) {
 
 function checkUrl(channel, url) {
   if (channel === 'fb_group') return GROUP_URL.test(url) ? '' : `ลิงก์กลุ่มไม่ถูกต้อง: ${url || '(ว่าง)'}`
-  if (channel === 'fb_page') return isPageUrl(url) ? '' : `ลิงก์เพจไม่ถูกต้อง: ${url || '(ว่าง)'}`
+  if (channel === 'fb_page') return isPageUrl(url) ? '' : 'Page ID ของเพจไม่ถูกต้อง'
   if (channel === 'instagram') return url === INSTAGRAM_URL ? '' : 'ลิงก์ Instagram ไม่ถูกต้อง'
   if (channel === 'tiktok') return url === TIKTOK_URL ? '' : 'ลิงก์ TikTok ไม่ถูกต้อง'
   return 'ไม่รู้จักช่องทางโพส'

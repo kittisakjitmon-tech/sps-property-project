@@ -26,7 +26,50 @@
   const fileInput = () => dialogs().map(d => d.querySelector('input[type="file"]')).find(Boolean)
     || document.querySelector('form input[type="file"][accept*="image"]')
 
-  const captionBox = () => dialogs().map(d => d.querySelector('[contenteditable="true"][role="textbox"], div[contenteditable="true"]')).find(el => el && visible(el))
+  // The caption is a Lexical editor; it ignores text put in before it has started.
+  const captionBox = () => dialogs()
+    .map(d => d.querySelector('[contenteditable="true"][data-lexical-editor], [contenteditable="true"][role="textbox"]'))
+    .find(el => el && visible(el))
+
+  /** Instagram's own count under the caption ("123/2,200"), or null when it is not shown. */
+  function captionCount() {
+    const m = dialogs().map(d => d.innerText).join('\n').match(/([\d,]+)\s*\/\s*2,?200/)
+    return m ? Number(m[1].replace(/,/g, '')) : null
+  }
+
+  // True when the text is in the editor and Instagram has counted it.
+  function captionTaken(box, sample) {
+    const count = captionCount()
+    return box.isConnected && box.innerText.includes(sample) && (count == null || count > 0)
+  }
+
+  // Text that went in before the editor started is not Instagram's: select it all and delete.
+  function clearEditor(box) {
+    box.focus()
+    const range = document.createRange()
+    range.selectNodeContents(box)
+    const selection = window.getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.execCommand('delete', false)
+  }
+
+  async function writeCaption(text) {
+    const sample = text.trim().slice(0, 20)
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const box = await waitFor(() => { const b = captionBox(); return b?.hasAttribute('data-lexical-editor') ? b : null }, { timeout: 15000 })
+        || captionBox()
+      if (!box) throw new Error('ไม่พบช่องเขียนคำบรรยาย (รูปอัปโหลดไม่สำเร็จ?)')
+      await sleep(1200)
+      box.click()
+      if (box.innerText.trim()) clearEditor(box)
+      await insertText(box, text).catch(() => {})
+      // Let the editor settle, then check it kept the text.
+      await sleep(1500)
+      if (captionTaken(box, sample)) return box
+    }
+    throw new Error('ใส่คำบรรยายใน Instagram ไม่สำเร็จ')
+  }
 
   async function dismissPopups() {
     for (let i = 0; i < 2; i++) {
@@ -72,16 +115,14 @@
         next.click()
         await sleep(1500)
       }
-      const box = await waitFor(captionBox, { timeout: 15000 })
-      if (!box) throw new Error('ไม่พบช่องเขียนคำบรรยาย (รูปอัปโหลดไม่สำเร็จ?)')
-
       ui.say('ใส่คำบรรยาย…')
-      await insertText(box, task.text)
+      const box = await writeCaption(task.text)
       const share = await waitFor(() => { const b = dialogs().map(d => findButton(SHARE, d)).find(Boolean); return isEnabled(b) ? b : null }, { timeout: 30000 })
       if (!share) throw new Error('ปุ่มแชร์ไม่พร้อม')
 
       if (task.mode === 'auto') {
         await sleep(1000 + Math.random() * 2000)
+        if (!captionTaken(box, task.text.trim().slice(0, 20))) throw new Error('คำบรรยายหายก่อนกดแชร์ จึงไม่ได้แชร์')
         ui.say('กดแชร์…')
         share.click()
         if (!(await waitFor(() => SHARED.test(document.body.innerText), { timeout: 120000, interval: 1000 }))) {

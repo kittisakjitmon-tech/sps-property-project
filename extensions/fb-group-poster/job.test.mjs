@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { INSTAGRAM_URL, TIKTOK_URL, buildJob, buildTrackPlan, cancelJob, isPageUrl, nextQueuedIndex, randomDelaySec } from './job.js'
+import { INSTAGRAM_URL, TIKTOK_URL, buildJob, buildTrackPlan, cancelJob, isPageUrl, nextQueuedIndex, pageComposerUrl, randomDelaySec } from './job.js'
 
 const item = { groupId: 'g1', groupName: 'บ้านชลบุรี', groupUrl: 'https://www.facebook.com/groups/123456', text: 'ขายบ้าน' }
 const image = 'https://res.cloudinary.com/demo/image/upload/a.jpg'
@@ -63,7 +63,7 @@ test('track plan groups recent posts by group and drops bad or old ones', () => 
 })
 
 test('page, Instagram and TikTok items', () => {
-  const page = { channel: 'fb_page', url: 'https://www.facebook.com/spsproperty', text: 'ขายบ้าน' }
+  const page = { channel: 'fb_page', url: pageComposerUrl('1407237429129851'), text: 'ขายบ้าน' }
   const ig = { channel: 'instagram', url: INSTAGRAM_URL, text: 'ขายบ้าน', images: [image] }
   const tt = { channel: 'tiktok', url: TIKTOK_URL, text: 'ขายบ้าน', images: [image] }
   const { job, error } = buildJob({ items: [item, page, ig, tt] })
@@ -76,8 +76,9 @@ test('page, Instagram and TikTok items', () => {
   assert.match(buildJob({ items: [{ ...ig, images: [] }] }).error, /Instagram ต้องมีรูป/)
   assert.match(buildJob({ items: [{ ...ig, text: 'ก'.repeat(2201) }] }).error, /2200/)
   assert.match(buildJob({ items: [{ ...tt, url: 'https://evil.com/' }] }).error, /TikTok/)
-  assert.match(buildJob({ items: [{ ...page, url: 'https://www.facebook.com/groups/1' }] }).error, /ลิงก์เพจ/)
+  assert.match(buildJob({ items: [{ ...page, url: 'https://www.facebook.com/spsproperty' }] }).error, /Page ID/)
   assert.match(buildJob({ items: [{ ...item, channel: 'x' }] }).error, /ช่องทาง/)
-  assert.equal(isPageUrl('https://www.facebook.com/profile.php?id=123'), true)
-  assert.equal(isPageUrl('https://www.facebook.com/'), false)
+  assert.equal(isPageUrl('https://business.facebook.com/latest/composer?asset_id=1407237429129851'), true)
+  assert.equal(isPageUrl('https://business.facebook.com/latest/composer?asset_id=abc'), false)
+  assert.equal(isPageUrl('https://evil.com/latest/composer?asset_id=1407237429129851'), false)
 })
