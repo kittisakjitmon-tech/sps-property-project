@@ -240,13 +240,13 @@ service cloud.firestore {
       allow read: if true;
       allow write: if isSuperAdmin();
     }
-    // fb_groups: กลุ่ม Facebook ที่ทีมโพสประกาศ (ใช้กับ Extension โพสกลุ่ม) Admin อ่านและแก้ไขได้
+    // fb_groups: กลุ่ม Facebook ที่ทีมโพสประกาศ (ใช้กับ Extension โพสกลุ่ม) Admin และ Agent อ่านและแก้ไขได้
     match /fb_groups/{id} {
-      allow read, write: if isAdmin();
+      allow read, write: if isAdmin() || isAgent();
     }
-    // fb_group_posts: บันทึกผลโพสลงกลุ่มแต่ละครั้ง Admin อ่าน/บันทึกได้, ลบได้เฉพาะ Super Admin
+    // fb_group_posts: บันทึกผลโพสลงกลุ่มแต่ละครั้ง Admin และ Agent อ่าน/บันทึกได้, ลบได้เฉพาะ Super Admin
     match /fb_group_posts/{id} {
-      allow read, create, update: if isAdmin();
+      allow read, create, update: if isAdmin() || isAgent();
       allow delete: if isSuperAdmin();
     }
     // portfolio: อ่านได้ทุกคน, เขียนได้เฉพาะ Admin
