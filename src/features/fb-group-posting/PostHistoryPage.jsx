@@ -67,7 +67,7 @@ function HistoryRow({ row, onSeen }) {
         {row.track?.checkedAt && <span>ตรวจล่าสุด {when(row.track.checkedAt)}</span>}
         {row.error && <span className="text-red-700">{row.error}</span>}
         {row.track?.postUrl && <a href={row.track.postUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center gap-1 text-blue-900 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">เปิดโพส<ExternalLink size={12} aria-hidden="true" /></a>}
-        <a href={row.groupUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center gap-1 text-blue-900 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">เปิดกลุ่ม<ExternalLink size={12} aria-hidden="true" /></a>
+        {row.groupUrl && <a href={row.groupUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center gap-1 text-blue-900 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">เปิดกลุ่ม<ExternalLink size={12} aria-hidden="true" /></a>}
       </div>
       {comments.length > 0 && (
         <details>
@@ -100,7 +100,8 @@ export default function PostHistoryPage() {
       && words.every(w => `${row.propertyCode} ${row.groupName}`.toLowerCase().includes(w)))
   }, [history, search, filter])
   const recentPosts = history
-    .filter(row => row.status === 'posted' && row.propertyCode && millis(row.finishedAt) >= since)
+    // Only group posts can be checked (approval, reactions, comments) by the extension.
+    .filter(row => row.status === 'posted' && row.groupUrl && row.propertyCode && millis(row.finishedAt) >= since)
     .map(row => ({ key: row.id, groupUrl: row.groupUrl, code: row.propertyCode, postedAt: millis(row.finishedAt) }))
   const unreadTotal = history.reduce((n, row) => n + newComments(row), 0)
   const needsUpdate = bridge.installed && isOlderVersion(bridge.version, EXTENSION_VERSION)

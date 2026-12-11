@@ -12,7 +12,7 @@ function render(job) {
   if (!job) return
   const active = job.state === 'running' || job.state === 'waiting'
   const posted = job.items.filter(item => item.status === 'posted').length
-  const next = job.state === 'waiting' && job.nextAt ? ` · กลุ่มถัดไป ${new Date(job.nextAt).toLocaleTimeString('th-TH')}` : ''
+  const next = job.state === 'waiting' && job.nextAt ? ` · โพสถัดไป ${new Date(job.nextAt).toLocaleTimeString('th-TH')}` : ''
   summary.textContent = `${active ? 'กำลังทำงาน' : 'งานล่าสุด'}: โพสแล้ว ${posted}/${job.items.length}${next}`
   for (const item of job.items) {
     const li = document.createElement('li')

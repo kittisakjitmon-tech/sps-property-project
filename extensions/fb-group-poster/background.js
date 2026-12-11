@@ -1,6 +1,7 @@
 /* global chrome */
 // Background worker.
-// 1. Posting queue: opens one group tab at a time, hands the Facebook tab its text and images,
+// 1. Posting queue: opens one tab at a time (a Facebook group or Page, Instagram or TikTok),
+//    hands that tab its text and images (messages keep their old "fb:" names),
 //    and reports progress to the admin page. State lives in chrome.storage.local and the gap
 //    between groups uses chrome.alarms, because Chrome can stop this worker at any time.
 // 2. Reader: walks one window through Facebook pages to list the joined groups or to check
@@ -55,7 +56,7 @@ function publicJob(job) {
 
 async function openItem(job, index) {
   const item = job.items[index]
-  const tab = await chrome.tabs.create({ url: item.groupUrl, active: true })
+  const tab = await chrome.tabs.create({ url: item.url || item.groupUrl, active: true })
   const items = job.items.map((it, i) => (i === index ? { ...it, status: 'opening', tabId: tab.id } : it))
   return { ...job, items, current: index, state: 'running', nextAt: null }
 }
@@ -271,7 +272,7 @@ async function handleFacebook(message, sender) {
       if (index === -1) return { task: null }
       const items = job.items.map((it, i) => (i === index ? { ...it, status: 'filling' } : it))
       const item = job.items[index]
-      return { job: { ...job, items }, task: { index, text: item.text, mode: job.mode, groupName: item.groupName, propertyCode: item.propertyCode, imageUrls: item.images } }
+      return { job: { ...job, items }, task: { index, text: item.text, mode: job.mode, channel: item.channel || 'fb_group', groupName: item.groupName, propertyCode: item.propertyCode, imageUrls: item.images } }
     })
     if (!result.task) return { task: null }
     try {
@@ -335,7 +336,7 @@ chrome.tabs.onRemoved.addListener(tabId => {
     reader.aborted = true
     reader.reject?.(new Error('ปิดหน้าต่างก่อนอ่านเสร็จ'))
   }
-  // A group tab closed before it finished counts as skipped.
+  // A posting tab closed before it finished counts as skipped.
   withJob(job => {
     const index = job?.items.findIndex(item => item.tabId === tabId && !FINAL.has(item.status)) ?? -1
     if (index === -1 || job.state === 'cancelled') return null

@@ -57,6 +57,12 @@ export function textForGroup(baseText, index, vary = true) {
   return opener ? `${opener}\n\n${baseText}` : baseText
 }
 
+/** Cuts text to `max` characters (ending in …) for channels with a caption limit. */
+export function fitText(value, max) {
+  const t = String(value ?? '')
+  return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t
+}
+
 /**
  * Accepts a group link in any common form (m., web., with /posts/…, ?ref=…) and returns
  * https://www.facebook.com/groups/<id-or-name>, or '' when it is not a group link.

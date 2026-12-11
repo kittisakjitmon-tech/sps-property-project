@@ -87,11 +87,14 @@ export function useFbGroups() {
       saved.current.add(key)
       const finishedAt = item.finishedAt ? Timestamp.fromMillis(item.finishedAt) : serverTimestamp()
       const propertyCode = item.propertyCode || job.meta?.propertyCode || ''
+      const channel = item.channel || 'fb_group'
       writes.push(setDoc(doc(adminDb, 'fb_group_posts', key), {
         jobId: String(job.id),
         groupId: String(item.groupId || ''),
         groupName: String(item.groupName || ''),
         groupUrl: String(item.groupUrl || ''),
+        channel,
+        url: String(item.url || item.groupUrl || ''),
         propertyId: String(item.propertyId || job.meta?.propertyId || ''),
         propertyCode,
         status: item.status,
@@ -100,7 +103,7 @@ export function useFbGroups() {
         finishedAt,
         createdBy: user?.uid || '',
       }, { merge: true }))
-      if (item.status === 'posted' && item.groupId) {
+      if (item.status === 'posted' && channel === 'fb_group' && item.groupId) {
         writes.push(updateDoc(doc(adminDb, 'fb_groups', item.groupId), { lastPostedAt: finishedAt, lastPropertyCode: propertyCode }))
       }
     })
@@ -111,7 +114,7 @@ export function useFbGroups() {
   return { groups: items, loading, error, addGroup, addGroups, removeGroup, recordJob }
 }
 
-/** Recent posting results, newest first (fb_group_posts). */
+/** Recent posting results (groups, Page, Instagram, TikTok), newest first (fb_group_posts). */
 export function usePostHistory() {
   const { items, loading, error } = useSnapshot(
     () => query(collection(adminDb, 'fb_group_posts'), orderBy('finishedAt', 'desc'), limit(HISTORY_LIMIT)),

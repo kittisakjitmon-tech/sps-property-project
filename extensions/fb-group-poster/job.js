@@ -3,6 +3,35 @@
 export const LIMITS = { items: 30, images: 10, textLength: 8000, minDelaySec: 30, maxDelaySec: 3600, trackPosts: 100 }
 
 export const GROUP_URL = /^https:\/\/(www|web)\.facebook\.com\/groups\/[A-Za-z0-9._-]+\/?$/
+
+// Where a post can go. Instagram and TikTok need at least one photo; captions have a size limit.
+export const CHANNELS = {
+  fb_group: { label: 'กลุ่ม Facebook', needsImages: false, maxText: LIMITS.textLength },
+  fb_page: { label: 'เพจ Facebook', needsImages: false, maxText: LIMITS.textLength },
+  instagram: { label: 'Instagram', needsImages: true, maxText: 2200 },
+  tiktok: { label: 'TikTok', needsImages: true, maxText: 4000 },
+}
+export const INSTAGRAM_URL = 'https://www.instagram.com/'
+export const TIKTOK_URL = 'https://www.tiktok.com/tiktokstudio/upload?from=webapp'
+
+/** A Facebook Page link (not a group), e.g. https://www.facebook.com/mypage or …/profile.php?id=123. */
+export function isPageUrl(value) {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && /^(www|web)\.facebook\.com$/.test(url.hostname)
+      && url.pathname.length > 1 && !/^\/(groups|share|watch|marketplace|events)\b/.test(url.pathname)
+  } catch {
+    return false
+  }
+}
+
+function checkUrl(channel, url) {
+  if (channel === 'fb_group') return GROUP_URL.test(url) ? '' : `ลิงก์กลุ่มไม่ถูกต้อง: ${url || '(ว่าง)'}`
+  if (channel === 'fb_page') return isPageUrl(url) ? '' : `ลิงก์เพจไม่ถูกต้อง: ${url || '(ว่าง)'}`
+  if (channel === 'instagram') return url === INSTAGRAM_URL ? '' : 'ลิงก์ Instagram ไม่ถูกต้อง'
+  if (channel === 'tiktok') return url === TIKTOK_URL ? '' : 'ลิงก์ TikTok ไม่ถูกต้อง'
+  return 'ไม่รู้จักช่องทางโพส'
+}
 const IMAGE_HOSTS = new Set(['res.cloudinary.com', 'firebasestorage.googleapis.com', 'storage.googleapis.com'])
 
 export const FINAL = new Set(['posted', 'skipped', 'failed', 'cancelled'])
@@ -24,23 +53,30 @@ function isImageUrl(value) {
 export function buildJob(payload, now = Date.now()) {
   const items = Array.isArray(payload?.items) ? payload.items : []
   const sharedImages = Array.isArray(payload?.images) ? payload.images : []
-  if (!items.length) return { error: 'ยังไม่ได้เลือกกลุ่ม' }
+  if (!items.length) return { error: 'ยังไม่ได้เลือกกลุ่มหรือช่องทาง' }
   if (items.length > LIMITS.items) return { error: `ส่งได้ครั้งละไม่เกิน ${LIMITS.items} โพส` }
 
   const cleanItems = []
   for (const item of items) {
-    const groupUrl = String(item?.groupUrl || '').trim()
+    // v1.1 admin pages send only groups (groupUrl, no channel).
+    const channel = Object.hasOwn(CHANNELS, item?.channel) ? item.channel : item?.channel ? '' : 'fb_group'
+    const url = String(item?.url || item?.groupUrl || '').trim()
     const text = String(item?.text || '')
     const images = Array.isArray(item?.images) ? item.images : sharedImages
-    if (!GROUP_URL.test(groupUrl)) return { error: `ลิงก์กลุ่มไม่ถูกต้อง: ${groupUrl || '(ว่าง)'}` }
+    const urlError = checkUrl(channel, url)
+    if (urlError) return { error: urlError }
+    const rules = CHANNELS[channel]
     if (!text.trim()) return { error: 'ข้อความโพสว่าง' }
-    if (text.length > LIMITS.textLength) return { error: `ข้อความยาวเกิน ${LIMITS.textLength} ตัวอักษร` }
+    if (text.length > rules.maxText) return { error: `ข้อความ ${rules.label} ยาวเกิน ${rules.maxText} ตัวอักษร` }
     if (images.length > LIMITS.images) return { error: `แนบรูปได้ไม่เกิน ${LIMITS.images} รูปต่อโพส` }
+    if (rules.needsImages && !images.length) return { error: `${rules.label} ต้องมีรูปอย่างน้อย 1 รูป` }
     if (!images.every(isImageUrl)) return { error: 'รูปต้องมาจาก Cloudinary หรือ Firebase Storage' }
     cleanItems.push({
+      channel,
+      url,
       groupId: String(item.groupId || ''),
-      groupName: String(item.groupName || groupUrl),
-      groupUrl,
+      groupName: String(item.groupName || rules.label),
+      groupUrl: channel === 'fb_group' ? url : '',
       propertyId: String(item.propertyId || payload.meta?.propertyId || ''),
       propertyCode: String(item.propertyCode || payload.meta?.propertyCode || ''),
       text,

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assignHouses, buildPostText, daysSince, isOlderVersion, newComments, normalizeGroupUrl, summarizeByHouse, textForGroup } from './groupPostText.js'
+import { assignHouses, buildPostText, daysSince, fitText, isOlderVersion, newComments, normalizeGroupUrl, summarizeByHouse, textForGroup } from './groupPostText.js'
 
 const property = {
   title: 'บ้านแฝด 1 ชั้น คลองตำหรุ',
@@ -93,4 +93,10 @@ test('version compare', () => {
   assert.equal(isOlderVersion('1.0.0', '1.1.0'), true)
   assert.equal(isOlderVersion('1.10.0', '1.9.0'), false)
   assert.equal(isOlderVersion('1.1.0', '1.1.0'), false)
+})
+
+test('fitText keeps short text and cuts long text with an ellipsis', () => {
+  assert.equal(fitText('abc', 5), 'abc')
+  assert.equal(fitText('abcdefgh', 5), 'abcd…')
+  assert.equal(fitText('abcdefgh', 5).length, 5)
 })

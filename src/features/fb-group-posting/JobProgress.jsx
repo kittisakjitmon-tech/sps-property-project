@@ -2,7 +2,7 @@ import { Loader2, Square } from 'lucide-react'
 
 const STATUS = {
   queued: { label: 'รอคิว', tone: 'bg-slate-100 text-slate-700' },
-  opening: { label: 'กำลังเปิดกลุ่ม…', tone: 'bg-blue-50 text-blue-800' },
+  opening: { label: 'กำลังเปิดหน้า…', tone: 'bg-blue-50 text-blue-800' },
   filling: { label: 'กำลังกรอกโพส…', tone: 'bg-blue-50 text-blue-800' },
   waiting_user: { label: 'รอคุณกด "โพสต์"', tone: 'bg-amber-50 text-amber-800' },
   posted: { label: 'โพสแล้ว', tone: 'bg-emerald-50 text-emerald-800' },
@@ -33,14 +33,14 @@ export default function JobProgress({ job, active, onCancel, cancelling }) {
       </div>
       {job.state === 'waiting' && job.nextAt && (
         <p className="flex items-center gap-2 text-sm text-slate-600" aria-live="polite">
-          <Loader2 size={14} className="animate-spin" aria-hidden="true" />เว้นระยะกันสแปม กลุ่มถัดไปเริ่มราว {time(job.nextAt)}
+          <Loader2 size={14} className="animate-spin" aria-hidden="true" />เว้นระยะกันสแปม โพสถัดไปเริ่มราว {time(job.nextAt)}
         </p>
       )}
       <ol className="divide-y divide-slate-100" aria-live="polite">
         {job.items.map((item, index) => {
           const status = STATUS[item.status] || { label: item.status, tone: 'bg-slate-100' }
           return (
-            <li key={`${item.groupUrl}-${index}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+            <li key={`${item.url || item.groupUrl}-${index}`} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
               <span className="min-w-0 truncate">
                 {index + 1}. {item.groupName}
                 {(item.propertyCode || job.meta?.propertyCode) && <span className="text-slate-500"> ← {item.propertyCode || job.meta.propertyCode}</span>}
