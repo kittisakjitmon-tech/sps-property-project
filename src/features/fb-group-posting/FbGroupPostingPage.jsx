@@ -38,7 +38,7 @@ function Step({ n, title, children }) {
 
 export default function FbGroupPostingPage() {
   const { properties } = useAvailableProperties()
-  const { groups, error: groupsError, addGroup, addGroups, removeGroup, recordJob } = useFbGroups()
+  const { groups, error: groupsError, addGroup, addGroups, removeGroups, recordJob } = useFbGroups()
   const { history } = usePostHistory()
   const bridge = useExtensionBridge({ onProgress: recordJob })
 
@@ -106,13 +106,10 @@ export default function FbGroupPostingPage() {
     })
   }
 
-  function toggleGroup(id) {
-    setSelectedGroups(prev => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  async function deleteGroups(ids) {
+    await removeGroups(ids)
+    const gone = new Set(ids)
+    setSelectedGroups(prev => new Set([...prev].filter(id => !gone.has(id))))
   }
 
   function pickHouse(groupId, code) {
@@ -248,10 +245,9 @@ export default function FbGroupPostingPage() {
               <GroupList
                 groups={groups}
                 selected={selectedGroups}
-                onToggle={toggleGroup}
-                onToggleAll={all => setSelectedGroups(new Set(all ? groups.map(g => g.id) : []))}
+                onSelect={setSelectedGroups}
                 onAdd={addGroup}
-                onRemove={removeGroup}
+                onRemove={deleteGroups}
                 disabled={locked}
               />
             </Step>

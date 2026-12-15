@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Timestamp,
   collection,
-  deleteDoc,
   doc,
   limit,
   onSnapshot,
@@ -20,34 +19,47 @@ import { normalizeGroupUrl, postKey } from './groupPostText'
 
 const HISTORY_LIMIT = 500
 
-function useSnapshot(buildQuery, errorMessage) {
+// Listens to a query; subscribes again when `key` changes. A null query waits.
+function useSnapshot(buildQuery, errorMessage, key = '') {
   const [state, setState] = useState({ items: [], loading: true, error: '' })
-  useEffect(() => onSnapshot(buildQuery(), snapshot => {
-    setState({ items: snapshot.docs.map(d => ({ id: d.id, ...d.data() })), loading: false, error: '' })
-  }, failure => {
-    console.error(errorMessage, failure)
-    setState(prev => ({ ...prev, loading: false, error: errorMessage }))
+  useEffect(() => {
+    const source = buildQuery()
+    if (!source) return undefined
+    return onSnapshot(source, snapshot => {
+      setState({ items: snapshot.docs.map(d => ({ id: d.id, ...d.data() })), loading: false, error: '' })
+    }, failure => {
+      console.error(errorMessage, failure)
+      setState(prev => ({ ...prev, loading: false, error: errorMessage }))
+    })
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [])
+  }, [key])
   return state
 }
 
-/** Facebook groups the team posts to (fb_groups: { name, url, lastPostedAt, lastPropertyCode }). */
+const byName = (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'th')
+
+/**
+ * The signed-in user's own Facebook groups (fb_groups: { name, url, createdBy, lastPostedAt, lastPropertyCode }).
+ * Each admin or agent keeps a separate list, so groups pulled from one person's Facebook never show up for another.
+ */
 export function useFbGroups() {
   const { user } = useAdminAuth()
+  const uid = user?.uid || ''
   const { items, loading, error } = useSnapshot(
-    () => query(collection(adminDb, 'fb_groups'), orderBy('name')),
+    () => (uid ? query(collection(adminDb, 'fb_groups'), where('createdBy', '==', uid)) : null),
     'โหลดรายชื่อกลุ่มไม่สำเร็จ กรุณาตรวจสอบสิทธิ์และ Firestore Rules',
+    uid,
   )
+  const groups = useMemo(() => [...items].sort(byName), [items])
 
   const newGroup = useCallback((name, url) => ({
     name: String(name || '').trim() || url.split('/').pop(),
     url,
     createdAt: serverTimestamp(),
-    createdBy: user?.uid || '',
+    createdBy: uid,
     lastPostedAt: null,
     lastPropertyCode: '',
-  }), [user])
+  }), [uid])
 
   const addGroup = useCallback(async ({ name, url }) => {
     const cleanUrl = normalizeGroupUrl(url)
@@ -74,7 +86,14 @@ export function useFbGroups() {
     return fresh.length
   }, [items, newGroup])
 
-  const removeGroup = useCallback(id => deleteDoc(doc(adminDb, 'fb_groups', id)), [])
+  /** Deletes the given groups from this user's list (not from Facebook). */
+  const removeGroups = useCallback(async ids => {
+    for (let i = 0; i < ids.length; i += 400) {
+      const batch = writeBatch(adminDb)
+      ids.slice(i, i + 400).forEach(id => batch.delete(doc(adminDb, 'fb_groups', id)))
+      await batch.commit()
+    }
+  }, [])
 
   // Saves each finished post of a job once: a history row, and "last posted" on the group.
   const saved = useRef(new Set())
@@ -111,7 +130,7 @@ export function useFbGroups() {
     results.filter(r => r.status === 'rejected').forEach(r => console.error('บันทึกผลโพสกลุ่มไม่สำเร็จ', r.reason))
   }, [user])
 
-  return { groups: items, loading, error, addGroup, addGroups, removeGroup, recordJob }
+  return { groups, loading, error, addGroup, addGroups, removeGroups, recordJob }
 }
 
 /** Recent posting results (groups, Page, Instagram, TikTok), newest first (fb_group_posts). */

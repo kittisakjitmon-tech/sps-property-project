@@ -240,9 +240,12 @@ service cloud.firestore {
       allow read: if true;
       allow write: if isSuperAdmin();
     }
-    // fb_groups: กลุ่ม Facebook ที่ทีมโพสประกาศ (ใช้กับ Extension โพสกลุ่ม) Admin และ Agent อ่านและแก้ไขได้
+    // fb_groups: กลุ่ม Facebook ของแต่ละคน (ใช้กับ Extension โพสกลุ่ม) Admin/Agent เห็นและแก้ได้เฉพาะกลุ่มที่ตัวเองเพิ่ม (createdBy)
     match /fb_groups/{id} {
-      allow read, write: if isAdmin() || isAgent();
+      allow read, delete: if (isAdmin() || isAgent()) && resource.data.createdBy == request.auth.uid;
+      allow create: if (isAdmin() || isAgent()) && request.resource.data.createdBy == request.auth.uid;
+      allow update: if (isAdmin() || isAgent()) && resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdBy == resource.data.createdBy;
     }
     // fb_group_posts: บันทึกผลโพสลงกลุ่มแต่ละครั้ง Admin และ Agent อ่าน/บันทึกได้, ลบได้เฉพาะ Super Admin
     match /fb_group_posts/{id} {

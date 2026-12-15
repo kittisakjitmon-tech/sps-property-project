@@ -76,7 +76,7 @@ export default function ImportGroups({ scan, onScan, onClose, savedGroups, onAdd
             <label className="flex h-full items-center gap-2 border-b border-slate-100 bg-white px-3 text-sm">
               <input type="checkbox" checked={saved || picked.has(group.url)} disabled={saved} onChange={() => toggle(group.url)} className="h-4 w-4 shrink-0" />
               <span className="min-w-0 flex-1 truncate">{group.name}</span>
-              {saved && <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">มีในระบบแล้ว</span>}
+              {saved && <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-600">มีในรายชื่อของคุณแล้ว</span>}
             </label>
           )
         }}
