@@ -133,11 +133,19 @@ export function useFbGroups() {
   return { groups, loading, error, addGroup, addGroups, removeGroups, recordJob }
 }
 
-/** Recent posting results (groups, Page, Instagram, TikTok), newest first (fb_group_posts). */
+/**
+ * The signed-in user's recent posting results (groups, Page, Instagram, TikTok), newest first (fb_group_posts).
+ * Each admin or agent sees only the posts they sent. Needs the (createdBy, finishedAt desc) index.
+ */
 export function usePostHistory() {
+  const { user } = useAdminAuth()
+  const uid = user?.uid || ''
   const { items, loading, error } = useSnapshot(
-    () => query(collection(adminDb, 'fb_group_posts'), orderBy('finishedAt', 'desc'), limit(HISTORY_LIMIT)),
+    () => (uid
+      ? query(collection(adminDb, 'fb_group_posts'), where('createdBy', '==', uid), orderBy('finishedAt', 'desc'), limit(HISTORY_LIMIT))
+      : null),
     'โหลดประวัติการโพสไม่สำเร็จ',
+    uid,
   )
 
   // Status checks from the extension: [{ key, status, postUrl, reactions, comments, shares, recentComments, checkedAt }].

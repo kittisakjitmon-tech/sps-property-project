@@ -114,7 +114,7 @@ export default function PostHistoryPage() {
       </Link>
       <header>
         <h1 className="text-xl font-bold text-slate-900">ประวัติและติดตามโพสในกลุ่ม</h1>
-        <p className="text-sm text-slate-600">ดูว่าบ้านไหนลงกลุ่มไหนแล้ว โพสผ่านการอนุมัติหรือยัง และมีคนคอมเมนต์อะไรบ้าง</p>
+        <p className="text-sm text-slate-600">โพสที่คุณส่งเอง (แต่ละคนเห็นเฉพาะของตัวเอง) ดูว่าบ้านไหนลงกลุ่มไหนแล้ว โพสผ่านการอนุมัติหรือยัง และมีคนคอมเมนต์อะไรบ้าง</p>
       </header>
 
       <section aria-labelledby={`${ids}-track`} className={card}>
