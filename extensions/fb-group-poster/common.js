@@ -32,6 +32,17 @@
     target.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dataTransfer, bubbles: true, cancelable: true }))
   }
 
+  /** Selects everything in a rich editor and deletes it. */
+  function clearEditor(box) {
+    box.focus()
+    const range = document.createRange()
+    range.selectNodeContents(box)
+    const selection = window.getSelection()
+    selection.removeAllRanges()
+    selection.addRange(range)
+    document.execCommand('delete', false)
+  }
+
   /** Puts text into a rich editor (Facebook, Instagram, TikTok), by paste or by typing. */
   async function insertText(box, text) {
     const sample = text.trim().slice(0, 20)
@@ -127,7 +138,7 @@
   const getTask = () => chrome.runtime.sendMessage({ type: 'fb:getTask' }).catch(() => null)
 
   globalThis.__sps = {
-    sleep, visible, waitFor, label, findButton, isEnabled, paste, insertText,
+    sleep, visible, waitFor, label, findButton, isEnabled, paste, clearEditor, insertText,
     toFile, toJpegFiles, setFiles, banner, taskBanner, report, getTask,
   }
 })()

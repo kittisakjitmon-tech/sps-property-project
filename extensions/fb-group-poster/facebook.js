@@ -6,7 +6,7 @@
   if (window.__spsFbPoster) return
   window.__spsFbPoster = true
 
-  const { sleep, visible, waitFor, findButton, isEnabled, paste, insertText, toFile, setFiles, banner, taskBanner, report, getTask } = globalThis.__sps
+  const { sleep, visible, waitFor, findButton, isEnabled, paste, clearEditor, insertText, toFile, setFiles, banner, taskBanner, report, getTask } = globalThis.__sps
 
   // Facebook changes class names often; match on roles and visible words (Thai and English).
   const TRIGGER = /เขียนอะไรสักหน่อย|สร้างโพสต์สาธารณะ|คุณคิดอะไรอยู่|Write something|Create a public post|What's on your mind/i
@@ -57,6 +57,25 @@
     if (!(await waitFor(() => previewCount(dialog) > before, { timeout: 8000 }))) throw new Error('แนบรูปไม่สำเร็จ')
   }
 
+  // Letters and digits only, so line breaks, spaces and emoji don't count when comparing texts.
+  const bare = value => String(value || '').replace(/[^\p{L}\p{M}\p{N}]/gu, '')
+  // True when the end of the post (the house code line) is in the editor too, not just the start.
+  const hasWholeText = (box, text) => {
+    const tail = bare(text).slice(-15)
+    return !tail || bare(box.innerText).includes(tail)
+  }
+
+  /** Puts the post text in the editor and makes sure none of it was dropped (Facebook sometimes keeps only part of a paste). */
+  async function putText(box, text) {
+    await insertText(box, text)
+    if (await waitFor(() => hasWholeText(box, text), { timeout: 3000 })) return
+    clearEditor(box)
+    await sleep(500)
+    box.focus()
+    document.execCommand('insertText', false, text)
+    if (!(await waitFor(() => hasWholeText(box, text), { timeout: 3000 }))) throw new Error('ข้อความเข้าไปไม่ครบ (ท้ายโพสหาย) จึงไม่ได้โพส')
+  }
+
   // ── Page posts: Meta Business Suite composer (posts as the Page from the personal profile) ──
   const ADD_MEDIA = /^(เพิ่มรูปภาพ\/วิดีโอ|Add photo\/video|Add photos?\/videos?)$/i
   const UPLOAD_FROM_COMPUTER = /อัปโหลดจาก(เดสก์ท็อป|คอมพิวเตอร์)|Upload from (desktop|computer)/i
@@ -73,7 +92,7 @@
     if (!box) throw new Error('ไม่พบช่องเขียนโพสใน Meta Business Suite (บัญชีนี้เป็นผู้ดูแลเพจหรือยัง?)')
     await sleep(1500)
     ui.say('ใส่ข้อความ…')
-    await insertText(box, task.text)
+    await putText(box, task.text)
 
     if (task.images.length) {
       ui.say(`แนบรูป ${task.images.length} รูป…`)
@@ -97,7 +116,7 @@
 
     const publish = await waitFor(() => { const b = findButton(PUBLISH); return isEnabled(b) ? b : null }, { timeout: 120000, interval: 1000 })
     if (!publish) throw new Error('ปุ่มเผยแพร่ไม่พร้อม (รูปอัปโหลดไม่เสร็จ?)')
-    if (!box.innerText.includes(task.text.trim().slice(0, 20))) throw new Error('ข้อความหายจากช่องโพส ลองใหม่อีกครั้ง')
+    if (!box.innerText.includes(task.text.trim().slice(0, 20)) || !hasWholeText(box, task.text)) throw new Error('ข้อความหายจากช่องโพส ลองใหม่อีกครั้ง')
 
     const done = () => PUBLISHED.test(document.body.innerText) || !location.pathname.includes('/composer') || !box.isConnected
     if (task.mode === 'auto') {
@@ -143,7 +162,7 @@
       const { dialog, box } = composer
 
       ui.say('ใส่ข้อความ…')
-      await insertText(box, task.text)
+      await putText(box, task.text)
       if (task.images.length) {
         ui.say(`แนบรูป ${task.images.length} รูป…`)
         await attachImages(dialog, box, task.images)
@@ -153,6 +172,7 @@
       await sleep(1500)
       const postButton = await waitFor(() => { const b = findPostButton(dialog); return isEnabled(b) ? b : null }, { timeout: 90000, interval: 800 })
       if (!postButton) throw new Error('ปุ่มโพสต์ไม่พร้อม (รูปอัปโหลดไม่เสร็จ?)')
+      if (!hasWholeText(box, task.text)) throw new Error('ข้อความหายจากช่องโพส (ท้ายโพสไม่ครบ) จึงไม่ได้โพส')
 
       const closed = () => !dialog.isConnected || !visible(box)
       if (task.mode === 'auto') {
@@ -263,24 +283,106 @@
     return ''
   }
 
-  // On a group's "your content" page: which of our house codes appear, and how each post is doing.
-  async function readContent(codes) {
-    await waitFor(() => document.querySelector('[role="article"], [aria-posinset]') || /ไม่มีโพสต์|No posts|ยังไม่มีเนื้อหา|nothing to show/i.test(document.body.innerText), { timeout: 20000 })
-    for (let i = 0; i < 3; i++) { scrollDown(); await sleep(1200) }
-    const found = {}
-    const posts = [...document.querySelectorAll('[aria-posinset], [role="article"]')].filter(el => !el.parentElement?.closest('[aria-posinset], [role="article"]'))
-    for (const code of codes) {
-      const post = posts.find(el => el.innerText.includes(code))
-      if (!post) continue
-      const text = post.innerText
-      found[code] = {
-        postUrl: postUrlIn(post),
-        reactions: reactionsOf(post),
-        comments: countNear(text, 'ความคิดเห็น|comments?'),
-        shares: countNear(text, 'การแชร์|แชร์|shares?'),
-      }
+  const MONTHS_TH = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม']
+  const MONTHS_EN = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+  const TIME_TH = new RegExp(`(\\d{1,2})\\s+(${MONTHS_TH.join('|')})\\s+(\\d{4})\\s+เวลา\\s+(\\d{1,2}):(\\d{2})`)
+  const TIME_EN = new RegExp(`(${MONTHS_EN.join('|')})\\s+(\\d{1,2}),\\s+(\\d{4})\\s+at\\s+(\\d{1,2}):(\\d{2})\\s*([AP]M)?`, 'i')
+
+  /** When a post was made, from the full date Facebook puts next to "4 วัน" (local time, in ms), or 0. */
+  function postedTime(text) {
+    let m = text.match(TIME_TH)
+    if (m) {
+      const year = Number(m[3]) > 2400 ? Number(m[3]) - 543 : Number(m[3])
+      return new Date(year, MONTHS_TH.indexOf(m[2]), Number(m[1]), Number(m[4]), Number(m[5])).getTime()
     }
-    return { found }
+    m = text.match(TIME_EN)
+    if (m) {
+      let hour = Number(m[4])
+      if (m[6]) hour = (hour % 12) + (m[6].toUpperCase() === 'PM' ? 12 : 0)
+      return new Date(Number(m[3]), MONTHS_EN.indexOf(m[1].toLowerCase()), Number(m[2]), hour, Number(m[5])).getTime()
+    }
+    return 0
+  }
+
+  const SEE_MORE = /^(ดูเพิ่มเติม|See more)$/i
+  const NO_POSTS = /ไม่มีโพสต์|No posts|ยังไม่มีเนื้อหา|nothing to show/i
+  const topPosts = () => [...document.querySelectorAll('[aria-posinset], [role="article"]')].filter(el => !el.parentElement?.closest('[aria-posinset], [role="article"]'))
+
+  // Facebook shows only the first line of each post; the house code is on the last line.
+  async function expand(post) {
+    const more = [...post.querySelectorAll('[role="button"]')].find(el => el.tagName !== 'A' && SEE_MORE.test((el.innerText || '').trim()))
+    if (!more) return
+    more.click()
+    await waitFor(() => !more.isConnected || !SEE_MORE.test((more.innerText || '').trim()), { timeout: 2000, interval: 200 })
+  }
+
+  function readCard(post) {
+    const text = post.innerText
+    const message = post.querySelector('[data-ad-preview="message"], [data-ad-comet-preview="message"]')?.innerText || ''
+    const counts = message ? text.replace(message, '') : text
+    return {
+      text,
+      codes: text.match(/SPS-[A-Z0-9-]+/g) || [],
+      at: postedTime(text),
+      postUrl: postUrlIn(post),
+      reactions: reactionsOf(post),
+      comments: countNear(counts, 'ความคิดเห็น|comments?'),
+      shares: countNear(counts, 'การแชร์|แชร์|shares?'),
+    }
+  }
+
+  const BIG = Number.MAX_SAFE_INTEGER
+  const gap = (card, post) => (card.at && post.postedAt ? Math.abs(card.at - post.postedAt) : BIG)
+
+  /**
+   * Pairs our history rows ({ key, code, postedAt }) with the posts read off the page.
+   * First by house code (the closest in time when a house was posted there more than once),
+   * then, for a post whose text lost its code, by posting time within 10 minutes.
+   */
+  function matchPosts(posts, cards) {
+    const used = new Set()
+    const found = {}
+    const take = (post, card) => {
+      used.add(card)
+      const { postUrl, reactions, comments, shares } = card
+      found[post.key] = { postUrl, reactions, comments, shares }
+    }
+    for (const post of posts) {
+      const hits = cards.filter(card => !used.has(card) && card.text.includes(post.code))
+      if (hits.length) take(post, hits.sort((a, b) => gap(a, post) - gap(b, post))[0])
+    }
+    for (const post of posts) {
+      if (found[post.key] || !post.postedAt) continue
+      const near = cards
+        .filter(card => !used.has(card) && card.codes.every(code => code === post.code) && gap(card, post) <= 10 * 60000)
+        .sort((a, b) => gap(a, post) - gap(b, post))[0]
+      if (near) take(post, near)
+    }
+    return found
+  }
+
+  // On a group's "your content" page: finds our posts and how each is doing. Facebook empties
+  // posts that scroll out of view, so each one is opened up and read while it is on screen.
+  async function readContent(posts) {
+    await waitFor(() => topPosts().length || NO_POSTS.test(document.body.innerText), { timeout: 20000 })
+    const read = new Set()
+    const cards = []
+    let idle = 0
+    for (let round = 0; round < 30 && idle < 3; round++) {
+      let fresh = 0
+      for (const post of topPosts()) {
+        if (read.has(post) || !post.innerText.trim()) continue
+        await expand(post)
+        read.add(post)
+        cards.push(readCard(post))
+        fresh++
+      }
+      if (posts.every(p => cards.some(card => card.text.includes(p.code)))) break
+      idle = fresh ? 0 : idle + 1
+      scrollDown()
+      await sleep(1200)
+    }
+    return { found: matchPosts(posts, cards) }
   }
 
   // On a post page: the latest comments (author and text) for the team to follow up.
@@ -306,7 +408,7 @@
     try {
       ui.say(request.what === 'joins' ? 'กำลังรวบรวมรายชื่อกลุ่ม…' : 'กำลังตรวจสถานะโพส…')
       const data = request.what === 'joins' ? await readJoins(ui)
-        : request.what === 'content' ? await readContent(request.codes || [])
+        : request.what === 'content' ? await readContent(request.posts || [])
           : await readPost()
       await chrome.runtime.sendMessage({ type: 'fb:readResult', data })
     } catch (error) {

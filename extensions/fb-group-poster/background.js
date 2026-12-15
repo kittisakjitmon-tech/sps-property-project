@@ -101,6 +101,7 @@ async function loadImages(urls) {
 const reader = { running: '', aborted: false, windowId: null, tabId: null, request: null, resolve: null, reject: null }
 
 async function visit(url, request, { focused, timeout = 60000 } = {}) {
+  if (reader.aborted) throw new Error('ปิดหน้าต่างก่อนอ่านเสร็จ')
   const done = new Promise((resolve, reject) => {
     reader.resolve = resolve
     reader.reject = reject
@@ -161,24 +162,24 @@ async function track(posts, { focused }) {
   await withReader('track', async () => {
     for (const group of plan.groups) {
       if (reader.aborted) throw new Error('ปิดหน้าต่างก่อนอ่านเสร็จ')
-      const codes = [...new Set(group.posts.map(p => p.code))]
+      // Results come back per history row (key), so a house posted twice in a group gets each post.
       let published = {}
       let pending = {}
       try {
-        published = (await visit(`${group.groupUrl}/my_posted_content`, { what: 'content', codes }, { focused })).found || {}
-        const missing = codes.filter(code => !published[code])
+        published = (await visit(`${group.groupUrl}/my_posted_content`, { what: 'content', posts: group.posts }, { focused, timeout: 120000 })).found || {}
+        const missing = group.posts.filter(p => !published[p.key])
         if (missing.length) {
           await sleep(1500 + Math.random() * 1500)
-          pending = (await visit(`${group.groupUrl}/my_pending_content`, { what: 'content', codes: missing }, { focused })).found || {}
+          pending = (await visit(`${group.groupUrl}/my_pending_content`, { what: 'content', posts: missing }, { focused, timeout: 120000 })).found || {}
         }
       } catch (error) {
         for (const p of group.posts) await report({ key: p.key, status: 'error', error: error.message })
         continue
       }
       for (const p of group.posts) {
-        const hit = published[p.code]
+        const hit = published[p.key]
         if (!hit) {
-          await report({ key: p.key, status: pending[p.code] ? 'pending' : 'not_found' })
+          await report({ key: p.key, status: pending[p.key] ? 'pending' : 'not_found' })
           continue
         }
         let comments = []

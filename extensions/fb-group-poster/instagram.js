@@ -5,7 +5,7 @@
   if (window.__spsIgPoster) return
   window.__spsIgPoster = true
 
-  const { sleep, visible, waitFor, findButton, isEnabled, insertText, toJpegFiles, setFiles, taskBanner, report, getTask } = globalThis.__sps
+  const { sleep, visible, waitFor, findButton, isEnabled, clearEditor, insertText, toJpegFiles, setFiles, taskBanner, report, getTask } = globalThis.__sps
 
   // Instagram changes class names often; match on labels and visible words (Thai and English).
   const CREATE = /^(Create|New post|สร้าง|โพสต์ใหม่)$/i
@@ -44,16 +44,6 @@
   }
 
   // Text that went in before the editor started is not Instagram's: select it all and delete.
-  function clearEditor(box) {
-    box.focus()
-    const range = document.createRange()
-    range.selectNodeContents(box)
-    const selection = window.getSelection()
-    selection.removeAllRanges()
-    selection.addRange(range)
-    document.execCommand('delete', false)
-  }
-
   async function writeCaption(text) {
     const sample = text.trim().slice(0, 20)
     for (let attempt = 1; attempt <= 3; attempt++) {

@@ -9,6 +9,7 @@ import { usePostHistory } from './useFbGroups'
 const PAGE_SIZE = 50
 const TRACK_DAYS = 7
 const card = 'space-y-3 rounded-xl border border-slate-200 bg-white p-4'
+const linkClass = 'inline-flex min-h-[44px] items-center gap-1 text-blue-900 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700'
 
 const RESULT = {
   posted: { label: 'ส่งโพสแล้ว', tone: 'bg-emerald-50 text-emerald-800' },
@@ -66,8 +67,16 @@ function HistoryRow({ row, onSeen }) {
         {row.track?.shares != null && <span>แชร์ {row.track.shares}</span>}
         {row.track?.checkedAt && <span>ตรวจล่าสุด {when(row.track.checkedAt)}</span>}
         {row.error && <span className="text-red-700">{row.error}</span>}
-        {row.track?.postUrl && <a href={row.track.postUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center gap-1 text-blue-900 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">เปิดโพส<ExternalLink size={12} aria-hidden="true" /></a>}
-        {row.groupUrl && <a href={row.groupUrl} target="_blank" rel="noreferrer" className="inline-flex min-h-[44px] items-center gap-1 text-blue-900 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">เปิดกลุ่ม<ExternalLink size={12} aria-hidden="true" /></a>}
+        {row.track?.postUrl ? (
+          <a href={row.track.postUrl} target="_blank" rel="noreferrer" className={linkClass}>เปิดโพส<ExternalLink size={12} aria-hidden="true" /></a>
+        ) : row.groupUrl && row.status === 'posted' ? (
+          // Not found by tracking yet: the group's own list of this person's posts (or the ones waiting for approval).
+          <a href={`${row.groupUrl.replace(/\/$/, '')}/${row.track?.status === 'pending' ? 'my_pending_content' : 'my_posted_content'}`} target="_blank" rel="noreferrer" className={linkClass}>
+            {row.track?.status === 'pending' ? 'ดูโพสที่รออนุมัติ' : 'หาโพสในกลุ่ม'}<ExternalLink size={12} aria-hidden="true" />
+          </a>
+        ) : row.groupUrl ? (
+          <a href={row.groupUrl} target="_blank" rel="noreferrer" className={linkClass}>เปิดกลุ่ม<ExternalLink size={12} aria-hidden="true" /></a>
+        ) : null}
       </div>
       {comments.length > 0 && (
         <details>
