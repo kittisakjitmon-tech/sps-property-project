@@ -31,6 +31,13 @@ export default function JobProgress({ job, active, onCancel, cancelling }) {
           </button>
         )}
       </div>
+      {job.state === 'blocked' && (
+        <div role="alert" className="space-y-1 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+          <p className="font-semibold">หยุดโพสทั้งรอบ เพราะ Facebook จำกัดบัญชีนี้</p>
+          <p>{job.blockedReason}</p>
+          <p>เปิด Facebook ดูว่ามีให้ยืนยันตัวตนหรือข้อความเตือนไหม ทำตามที่ Facebook บอก แล้วพักการโพสอย่างน้อย 24 ชั่วโมง ถ้าฝืนโพสต่อ บัญชีจะโดนจำกัดนานขึ้น</p>
+        </div>
+      )}
       {job.state === 'waiting' && job.nextAt && (
         <p className="flex items-center gap-2 text-sm text-slate-600" aria-live="polite">
           <Loader2 size={14} className="animate-spin" aria-hidden="true" />เว้นระยะกันสแปม โพสถัดไปเริ่มราว {time(job.nextAt)}

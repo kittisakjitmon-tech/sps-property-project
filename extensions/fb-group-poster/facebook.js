@@ -17,6 +17,58 @@
     return [...document.querySelectorAll('[role="button"]')].find(el => visible(el) && TRIGGER.test(el.textContent || ''))
   }
 
+  // Buy-and-sell groups open on their "ซื้อและขาย" tab, which only has "ขายสินค้า" (a sale listing).
+  // Ordinary posts go on their "การสนทนา" tab (/buy_sell_discussion), which has the usual post box.
+  const SELL = /^(ขายสินค้า|ขายของ|ลงขายสินค้า|Sell something|Sell)$/i
+  const sellButton = () => [...document.querySelectorAll('[role="button"]')].find(el => visible(el) && SELL.test((el.innerText || '').trim()))
+  const discussionTab = () => [...document.querySelectorAll('a[href*="/buy_sell_discussion"]')].find(visible)
+  const NO_POST_BOX = 'ไม่พบช่องเขียนโพส ตรวจว่า Facebook ใช้โปรไฟล์ส่วนตัวที่เข้าร่วมกลุ่มนี้ (ไม่ได้สลับเป็นเพจ) และกลุ่มเปิดให้โพส'
+
+  /** The group's "write something" button, switching a buy-and-sell group to its discussion tab first. */
+  async function findGroupTrigger(ui) {
+    const first = await waitFor(() => findTrigger() || (sellButton() ? 'sell' : null), { timeout: 25000 })
+    if (first && first !== 'sell') return first
+    // Some ordinary groups show "ขายสินค้า" next to the usual box; give that box a moment to appear.
+    const late = first === 'sell' && !discussionTab() ? await waitFor(findTrigger, { timeout: 4000 }) : null
+    if (late) return late
+    const tab = discussionTab()
+    if (tab) {
+      ui.say('กลุ่มซื้อขาย: ไปโพสที่แท็บการสนทนา…')
+      tab.click() // Facebook switches tabs in place, so this script and its task stay alive.
+      const trigger = await waitFor(findTrigger, { timeout: 20000 })
+      if (trigger) return trigger
+    }
+    if (first === 'sell') throw new Error('กลุ่มซื้อขายนี้ปิดแท็บการสนทนา โพสได้แค่แบบ "ขายสินค้า" ซึ่งระบบยังไม่รองรับ เอากลุ่มนี้ออกจากรายชื่อได้')
+    throw new Error(NO_POST_BOX)
+  }
+
+  // Facebook's account-wide limits, not one group's rules ("you can't post in this group" is left out).
+  // Seeing one means more posts would only make the block longer, so the whole run stops.
+  const BLOCKED = /ถูกบล็อกชั่วคราว|ถูกจำกัดชั่วคราว|จำกัดความถี่|ไม่สามารถ(?:โพสต์?|ใช้ฟีเจอร์นี้)ได้ในขณะนี้|ใช้ฟีเจอร์นี้ในทางที่ผิด|ใช้ฟีเจอร์นี้เร็วเกินไป|บัญชีของคุณถูกล็อก|ยืนยันว่าเป็นคุณ|temporarily (?:blocked|restricted)|limit how often|can['’]?t (?:post|use this feature) right now|misusing (?:this|a) feature|going too fast|account (?:has been|is) locked|confirm (?:it['’]?s you|your identity)/i
+
+  /** Why Facebook is stopping this account from posting, or '' when nothing says so. */
+  function blockedReason() {
+    if (/^\/(?:checkpoint|login)\b/.test(location.pathname)) return 'Facebook ให้ยืนยันตัวตนหรือล็อกอินใหม่'
+    for (const el of document.querySelectorAll('[role="dialog"], [role="alertdialog"], [role="alert"]')) {
+      if (!visible(el)) continue
+      const hit = (el.innerText || '').match(BLOCKED)
+      if (hit) return `Facebook จำกัดบัญชี ("${hit[0]}")`
+    }
+    return ''
+  }
+
+  /** Reports a failed post; a Facebook block stops the rest of the run too. */
+  function fail(ui, error) {
+    const blocked = blockedReason()
+    if (blocked) {
+      report('blocked', `${blocked} จึงหยุดโพสที่เหลือทั้งหมด ควรพักโพสอย่างน้อย 24 ชั่วโมง`)
+      ui.say(`หยุดทั้งรอบ: ${blocked} เปิด Facebook ดูว่ามีให้ยืนยันอะไรไหม แล้วพักการโพสไว้ก่อน`)
+      return
+    }
+    report('failed', error.message)
+    ui.say(`ไม่สำเร็จ: ${error.message}`)
+  }
+
   function findComposer() {
     for (const dialog of document.querySelectorAll('[role="dialog"]')) {
       const box = dialog.querySelector('[contenteditable="true"][role="textbox"]')
@@ -123,7 +175,8 @@
       await sleep(1000 + Math.random() * 2000)
       ui.say('กดเผยแพร่…')
       publish.click()
-      if (!(await waitFor(done, { timeout: 120000, interval: 1000 }))) throw new Error('กดเผยแพร่แล้วไม่เห็นว่าโพสสำเร็จ ตรวจในเพจอีกครั้ง')
+      if (!(await waitFor(() => done() || blockedReason(), { timeout: 120000, interval: 1000 }))) throw new Error('กดเผยแพร่แล้วไม่เห็นว่าโพสสำเร็จ ตรวจในเพจอีกครั้ง')
+      if (blockedReason()) throw new Error('Facebook จำกัดบัญชี')
       report('posted')
       ui.say('โพสแล้ว แท็บนี้จะปิดเอง')
       return
@@ -144,18 +197,15 @@
       try {
         await runPage(task, ui)
       } catch (error) {
-        report('failed', error.message)
-        ui.say(`ไม่สำเร็จ: ${error.message}`)
+        fail(ui, error)
       }
       return
     }
 
     try {
       ui.say(`${task.propertyCode ? `${task.propertyCode} → ` : ''}เปิดช่องโพสในกลุ่ม ${task.groupName}…`)
-      const trigger = await waitFor(findTrigger, { timeout: 25000 })
-      if (!trigger) {
-        throw new Error('ไม่พบช่องเขียนโพส ตรวจว่า Facebook ใช้โปรไฟล์ส่วนตัวที่เข้าร่วมกลุ่มนี้ (ไม่ได้สลับเป็นเพจ) และกลุ่มเปิดให้โพส')
-      }
+      if (blockedReason()) throw new Error('Facebook จำกัดบัญชี')
+      const trigger = await findGroupTrigger(ui)
       trigger.click()
       const composer = await waitFor(findComposer, { timeout: 15000 })
       if (!composer) throw new Error('เปิดหน้าต่างเขียนโพสไม่สำเร็จ')
@@ -179,7 +229,10 @@
         await sleep(1000 + Math.random() * 2000)
         ui.say('กดโพสต์…')
         postButton.click()
-        if (!(await waitFor(closed, { timeout: 60000, interval: 800 }))) throw new Error('กดโพสต์แล้วหน้าต่างไม่ปิด (อาจติดการตรวจสอบของ Facebook)')
+        if (!(await waitFor(() => closed() || blockedReason(), { timeout: 60000, interval: 800 }))) throw new Error('กดโพสต์แล้วหน้าต่างไม่ปิด (อาจติดการตรวจสอบของ Facebook)')
+        // Facebook sometimes closes the composer and only then says the account can't post.
+        if (!blockedReason()) await sleep(2500)
+        if (blockedReason()) throw new Error('Facebook จำกัดบัญชี')
         report('posted')
         ui.say('โพสแล้ว แท็บนี้จะปิดเอง')
         return
@@ -200,8 +253,7 @@
         ui.showDone(false)
       }
     } catch (error) {
-      report('failed', error.message)
-      ui.say(`ไม่สำเร็จ: ${error.message}`)
+      fail(ui, error)
     }
   }
 

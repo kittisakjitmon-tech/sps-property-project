@@ -1,17 +1,31 @@
 // Text and link rules for posting a listing to Facebook groups (no React, no Firebase).
 import { formatPropertyPrice } from '../../lib/priceFormat.js'
 
-// Opening lines rotated per group so the same text is not pasted into every group.
+// Opening lines rotated per group so the same text is not pasted into every group. Written the way
+// an agent would type them: no emoji, no sales slogans, no ครับ/ค่ะ (the poster could be anyone).
 export const OPENERS = [
   '',
-  '🏡 บ้านพร้อมอยู่ ทำเลดี',
-  '📍 แนะนำบ้านน่าสนใจ',
-  '✨ อัปเดตบ้านว่างล่าสุด',
-  '🔑 ยังว่างอยู่ สนใจทักได้เลย',
+  'หลังนี้ยังว่างอยู่ ใครหาบ้านแถวนี้ลองดู',
+  'มีบ้านมาแนะนำอีกหลัง',
+  'อัปเดตบ้านที่ยังว่างอยู่',
+  'ใครหาบ้านโซนนี้อยู่ ลองดูหลังนี้',
 ]
 
 const MAX_DESCRIPTION = 1500
 const text = v => String(v ?? '').trim()
+
+// Emoji, flags, skin tones and the joiners between them. Keycap digits keep their digit.
+const EMOJI = /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]|[\u{1F3FB}-\u{1F3FF}]|\uFE0F|\u200D|\u20E3/gu
+
+/** Text without emoji; spaces left behind are tidied line by line, blank lines are kept. */
+export function withoutEmoji(value) {
+  return String(value ?? '')
+    .replace(EMOJI, '')
+    .split('\n')
+    .map(line => line.replace(/[ \t]{2,}/g, ' ').trim())
+    .join('\n')
+    .trim()
+}
 
 function locationLine(property) {
   if (text(property.locationDisplay)) return text(property.locationDisplay)
@@ -23,21 +37,25 @@ function specLine(property) {
   const parts = []
   if (Number(property.bedrooms) > 0) parts.push(`${property.bedrooms} ห้องนอน`)
   if (Number(property.bathrooms) > 0) parts.push(`${property.bathrooms} ห้องน้ำ`)
-  if (Number(property.landAreaSqw) > 0) parts.push(`${property.landAreaSqw} ตร.ว.`)
-  if (Number(property.usableAreaSqm) > 0) parts.push(`${property.usableAreaSqm} ตร.ม.`)
-  return parts.join(' · ')
+  if (Number(property.landAreaSqw) > 0) parts.push(`ที่ดิน ${property.landAreaSqw} ตร.ว.`)
+  if (Number(property.usableAreaSqm) > 0) parts.push(`พื้นที่ใช้สอย ${property.usableAreaSqm} ตร.ม.`)
+  return parts.join(' ')
 }
 
-/** Default post text for a listing. `link` is the full public URL, or '' to leave it out. */
+/**
+ * Default post text for a listing, in plain lines with no emoji (emoji in the listing's own title or
+ * description are taken out too). `link` is the full public URL, or '' to leave it out.
+ */
 export function buildPostText(property, { link = '' } = {}) {
   if (!property) return ''
-  const description = text(property.description)
+  const description = withoutEmoji(property.description)
   const price = property.price != null && property.price !== '' ? formatPropertyPrice(property, property.showPrice === false) : ''
+  const place = withoutEmoji(locationLine(property))
   const head = [
-    `🏠 ${text(property.title)}`,
-    price && `💰 ราคา ${price}`,
-    locationLine(property) && `📍 ${locationLine(property)}`,
-    specLine(property) && `🛏 ${specLine(property)}`,
+    withoutEmoji(property.title),
+    price && `ราคา ${price}`,
+    place && `ทำเล ${place}`,
+    specLine(property),
   ]
   const body = [description.length > MAX_DESCRIPTION ? `${description.slice(0, MAX_DESCRIPTION).trimEnd()}…` : description]
   const foot = [
@@ -77,6 +95,15 @@ export function normalizeGroupUrl(input) {
   if (!/(^|\.)facebook\.com$/.test(url.hostname)) return ''
   const match = url.pathname.match(/^\/groups\/([A-Za-z0-9._-]+)/)
   return match ? `https://www.facebook.com/groups/${match[1]}` : ''
+}
+
+// Words in a group's name that mean it is about homes, land or renting. English words need whole-word
+// matches so "Thailand" is not "land" and "warehouse" is not "house".
+const PROPERTY_WORDS = /บ้าน|คอนโด|ที่ดิน|อสังหา|ทาวน์โฮม|ทาวน์เฮ้าส์|ทาวน์เฮาส์|ทาวเฮาส์|อพาร์ทเม้นท์|อพาร์ตเมนต์|ห้องเช่า|หอพัก|ขายฝาก|นายหน้า|\b(?:real\s*estate|propert(?:y|ies)|condos?|homes?|houses?|land|realty|apartments?)\b/i
+
+/** True when a group's name says it is about homes or property, so it can be picked by default. */
+export function isPropertyGroup(name) {
+  return PROPERTY_WORDS.test(text(name))
 }
 
 /** Days since a Firestore timestamp (or null when never). */

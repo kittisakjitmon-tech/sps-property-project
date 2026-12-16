@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { INSTAGRAM_URL, TIKTOK_URL, buildJob, buildTrackPlan, cancelJob, isPageUrl, nextQueuedIndex, pageComposerUrl, randomDelaySec } from './job.js'
+import { INSTAGRAM_URL, TIKTOK_URL, blockJob, buildJob, buildTrackPlan, cancelJob, isPageUrl, nextQueuedIndex, pageComposerUrl, randomDelaySec } from './job.js'
 
 const item = { groupId: 'g1', groupName: 'บ้านชลบุรี', groupUrl: 'https://www.facebook.com/groups/123456', text: 'ขายบ้าน' }
 const image = 'https://res.cloudinary.com/demo/image/upload/a.jpg'
@@ -81,4 +81,18 @@ test('page, Instagram and TikTok items', () => {
   assert.equal(isPageUrl('https://business.facebook.com/latest/composer?asset_id=1407237429129851'), true)
   assert.equal(isPageUrl('https://business.facebook.com/latest/composer?asset_id=abc'), false)
   assert.equal(isPageUrl('https://evil.com/latest/composer?asset_id=1407237429129851'), false)
+})
+
+test('blockJob fails the blocked post and cancels the rest of the run', () => {
+  const job = { id: 'j1', state: 'running', nextAt: 5, items: [
+    { status: 'posted' }, { status: 'filling' }, { status: 'queued' }, { status: 'queued' },
+  ] }
+  const out = blockJob(job, 1, 'Facebook จำกัดบัญชี', 1000)
+  assert.equal(out.state, 'blocked')
+  assert.equal(out.nextAt, null)
+  assert.equal(out.blockedReason, 'Facebook จำกัดบัญชี')
+  assert.deepEqual(out.items.map(i => i.status), ['posted', 'failed', 'cancelled', 'cancelled'])
+  assert.equal(out.items[1].error, 'Facebook จำกัดบัญชี')
+  assert.equal(out.items[1].finishedAt, 1000)
+  assert.equal(nextQueuedIndex(out), -1)
 })

@@ -6,7 +6,7 @@
 //    between groups uses chrome.alarms, because Chrome can stop this worker at any time.
 // 2. Reader: walks one window through Facebook pages to list the joined groups or to check
 //    how earlier posts are doing (approved, reactions, comments). Short runs, kept in memory.
-import { FINAL, buildJob, buildTrackPlan, cancelJob, nextQueuedIndex, randomDelaySec } from './job.js'
+import { FINAL, blockJob, buildJob, buildTrackPlan, cancelJob, nextQueuedIndex, randomDelaySec } from './job.js'
 
 const ALARM = 'sps-next-group'
 const DAILY_TRACK = 'sps-daily-track'
@@ -302,9 +302,12 @@ async function handleFacebook(message, sender) {
       if (status === 'waiting_user') {
         return { job: { ...job, items: job.items.map((it, i) => (i === index ? { ...it, status } : it)) } }
       }
+      // Facebook limited the account: stop the whole run instead of opening the next group.
+      if (status === 'blocked') return { job: blockJob(job, index, error || 'Facebook จำกัดบัญชี'), blocked: true }
       if (!['posted', 'skipped', 'failed'].includes(status)) return null
       return { job: finishItem(job, index, status, error), closeTab: status === 'posted' && job.mode === 'auto' }
     })
+    if (result?.blocked) await chrome.alarms.clear(ALARM)
     if (result?.closeTab) setTimeout(() => chrome.tabs.remove(tabId).catch(() => {}), 4000)
     return { ok: true }
   }

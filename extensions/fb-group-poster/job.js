@@ -132,6 +132,24 @@ export function cancelJob(job) {
 }
 
 /**
+ * Facebook limited the account (a temporary block or an identity check). The post that hit it fails
+ * and the rest of the run is not tried, because more posts would only make the block longer.
+ */
+export function blockJob(job, index, reason, now = Date.now()) {
+  return {
+    ...job,
+    state: 'blocked',
+    nextAt: null,
+    blockedReason: reason,
+    blockedAt: now,
+    items: job.items.map((item, i) => {
+      if (i === index) return { ...item, status: 'failed', error: reason, finishedAt: now }
+      return FINAL.has(item.status) ? item : { ...item, status: 'cancelled', error: 'ไม่ได้โพส เพราะ Facebook จำกัดบัญชีระหว่างรอบนี้' }
+    }),
+  }
+}
+
+/**
  * Posts to check, from the admin page: [{ key, groupUrl, code, postedAt }].
  * Returns { groups: [{ groupUrl, posts }] } (one visit per group) or { error }.
  */

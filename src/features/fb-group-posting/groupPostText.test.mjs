@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assignHouses, buildPostText, daysSince, fitText, isOlderVersion, newComments, normalizeGroupUrl, summarizeByHouse, textForGroup } from './groupPostText.js'
+import { assignHouses, buildPostText, daysSince, fitText, isOlderVersion, isPropertyGroup, newComments, normalizeGroupUrl, OPENERS, summarizeByHouse, textForGroup, withoutEmoji } from './groupPostText.js'
 
 const property = {
   title: 'บ้านแฝด 1 ชั้น คลองตำหรุ',
@@ -16,10 +16,10 @@ const property = {
 test('post text has title, price, place, specs, body, link and code', () => {
   const out = buildPostText(property, { link: 'https://spspropertysolution.com/p/abc' })
   assert.equal(out, [
-    '🏠 บ้านแฝด 1 ชั้น คลองตำหรุ',
-    '💰 ราคา 2,500,000 บาท',
-    '📍 คลองตำหรุ–ม.ศรีปทุม',
-    '🛏 3 ห้องนอน · 2 ห้องน้ำ · 35 ตร.ว.',
+    'บ้านแฝด 1 ชั้น คลองตำหรุ',
+    'ราคา 2,500,000 บาท',
+    'ทำเล คลองตำหรุ–ม.ศรีปทุม',
+    '3 ห้องนอน 2 ห้องน้ำ ที่ดิน 35 ตร.ว.',
     '',
     'ฟรีค่าโอน',
     '',
@@ -30,12 +30,12 @@ test('post text has title, price, place, specs, body, link and code', () => {
 
 test('missing parts leave no empty lines', () => {
   const out = buildPostText({ title: 'บ้าน', location: { district: 'พานทอง', province: 'ชลบุรี' } })
-  assert.equal(out, '🏠 บ้าน\n📍 พานทอง ชลบุรี')
+  assert.equal(out, 'บ้าน\nทำเล พานทอง ชลบุรี')
 })
 
 test('opening line rotates per group only when asked', () => {
   assert.equal(textForGroup('ข้อความ', 0), 'ข้อความ')
-  assert.match(textForGroup('ข้อความ', 1), /^🏡 .+\n\nข้อความ$/)
+  assert.match(textForGroup('ข้อความ', 1), /^\S.+\n\nข้อความ$/)
   assert.equal(textForGroup('ข้อความ', 1, false), 'ข้อความ')
 })
 
@@ -99,4 +99,22 @@ test('fitText keeps short text and cuts long text with an ellipsis', () => {
   assert.equal(fitText('abc', 5), 'abc')
   assert.equal(fitText('abcdefgh', 5), 'abcd…')
   assert.equal(fitText('abcdefgh', 5).length, 5)
+})
+
+test('isPropertyGroup picks house and property groups by name', () => {
+  for (const name of ['บ้านใหม่ บ้านมือสอง ชลบุรี', 'ซื้อขาย คอนโด ศรีราชา', 'ที่ดินแปลงสวย', 'อสังหาริมทรัพย์ ภาคตะวันออก', 'Pattaya Condo for Sale', 'Chonburi Real Estate', 'Homes for rent Rayong', 'ห้องเช่า อมตะนคร']) {
+    assert.equal(isPropertyGroup(name), true, name)
+  }
+  for (const name of ['ตลาดนัดพานทอง', 'Thailand Travel', 'ขายรถมือสอง ชลบุรี', 'Warehouse jobs', 'คนรักแมว', '', null]) {
+    assert.equal(isPropertyGroup(name), false, String(name))
+  }
+})
+
+test('post text has no emoji, even when the listing has some', () => {
+  const out = buildPostText({ ...property, title: '🏡 บ้านแฝด ✨', description: '✅ ฟรีค่าโอน\n\n🔥🔥 ใกล้ตลาด 1️⃣ กม.' })
+  assert.doesNotMatch(out, /\p{Extended_Pictographic}/u)
+  assert.match(out, /^บ้านแฝด\n/)
+  assert.match(out, /\nฟรีค่าโอน\n\nใกล้ตลาด 1 กม\.\n/)
+  for (const opener of OPENERS) assert.doesNotMatch(opener, /\p{Extended_Pictographic}|ครับ|ค่ะ/u)
+  assert.equal(withoutEmoji('ราคา 🔥 ดี'), 'ราคา ดี')
 })
