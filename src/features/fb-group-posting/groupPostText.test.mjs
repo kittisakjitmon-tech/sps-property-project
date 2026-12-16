@@ -102,10 +102,16 @@ test('fitText keeps short text and cuts long text with an ellipsis', () => {
 })
 
 test('isPropertyGroup picks house and property groups by name', () => {
-  for (const name of ['บ้านใหม่ บ้านมือสอง ชลบุรี', 'ซื้อขาย คอนโด ศรีราชา', 'ที่ดินแปลงสวย', 'อสังหาริมทรัพย์ ภาคตะวันออก', 'Pattaya Condo for Sale', 'Chonburi Real Estate', 'Homes for rent Rayong', 'ห้องเช่า อมตะนคร']) {
+  for (const name of ['ซื้อขายบ้านชลบุรี', 'ขายบ้านศรีราชา แหลมฉบัง เครือสหพัฒน์', 'อมตะ ชลบุรี เช่า ขาย บ้าน คอนโด',
+    'ซื้อ ขาย บ้าน อมตะนคร พานทอง พนัสนิคม ชลบุรี ระยอง', 'ซื้อขาย บ้าน ที่ดิน ชลบุรี บางแสน ศรีราชา บ้านบึง พานทอง',
+    'บ้านใหม่ บ้านมือสอง ชลบุรี', 'ซื้อขาย คอนโด ศรีราชา', 'ที่ดินแปลงสวย', 'อสังหาริมทรัพย์ ภาคตะวันออก', 'Pattaya Condo for Sale', 'Chonburi Real Estate', 'Homes for rent Rayong', 'ห้องเช่า อมตะนคร']) {
     assert.equal(isPropertyGroup(name), true, name)
   }
-  for (const name of ['ตลาดนัดพานทอง', 'Thailand Travel', 'ขายรถมือสอง ชลบุรี', 'Warehouse jobs', 'คนรักแมว', '', null]) {
+  // Real names from a test run: these were ticked by mistake before.
+  for (const name of ['ตลาดนัดพานทอง', 'Thailand Travel', 'ขายรถมือสอง ชลบุรี', 'Warehouse jobs', 'คนรักแมว', '', null,
+    'แม่บ้านทำความสะอาดบ้าน รายวัน/รายชั่วโมง ศรีราชา ชลบุรี', 'หางานแม่บ้าน อยู่หน้าร้าน ชลบุรี บางแสน', 'กลุ่ม "หางานแม่บ้าน ชลบุรี "',
+    'หานายหน้า หาพันธมิตร TikTok Shop Thailand', 'JobThai Programmer WFH - หางานโปรแกรมเมอร์ งานไอที ทำงาน', 'หางาน บ้านบึง',
+    'Ragnarok Gravity Thailand [ซื้อ•ขาย•ประมูล•คราม่า] Sv.Chaos']) {
     assert.equal(isPropertyGroup(name), false, String(name))
   }
 })

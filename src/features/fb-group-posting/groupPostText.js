@@ -99,11 +99,16 @@ export function normalizeGroupUrl(input) {
 
 // Words in a group's name that mean it is about homes, land or renting. English words need whole-word
 // matches so "Thailand" is not "land" and "warehouse" is not "house".
-const PROPERTY_WORDS = /บ้าน|คอนโด|ที่ดิน|อสังหา|ทาวน์โฮม|ทาวน์เฮ้าส์|ทาวน์เฮาส์|ทาวเฮาส์|อพาร์ทเม้นท์|อพาร์ตเมนต์|ห้องเช่า|หอพัก|ขายฝาก|นายหน้า|\b(?:real\s*estate|propert(?:y|ies)|condos?|homes?|houses?|land|realty|apartments?)\b/i
+const PROPERTY_WORDS = /คอนโด|ที่ดิน|อสังหา|ทาวน์โฮม|ทาวน์เฮ้าส์|ทาวน์เฮาส์|ทาวเฮาส์|อพาร์ทเม้นท์|อพาร์ตเมนต์|ห้องเช่า|หอพัก|ขายฝาก|ขายบ้าน|เช่าบ้าน|ซื้อบ้าน|บ้านมือสอง|บ้านเดี่ยว|บ้านแฝด|บ้านใหม่|\b(?:real\s*estate|propert(?:y|ies)|condos?|homes?|houses?|land|realty|apartments?)\b/i
+// "บ้าน" alone also appears in job and service groups ("แม่บ้าน", "ทำความสะอาดบ้าน") and in place
+// names ("บ้านบึง"), so it only counts when the name is not about jobs or services.
+const JOBS_OR_SERVICES = /หางาน|รับสมัคร|สมัครงาน|แม่บ้าน|ทำความสะอาด|รับจ้าง|ขนย้าย|\b(?:jobs?|hiring)\b/i
 
 /** True when a group's name says it is about homes or property, so it can be picked by default. */
 export function isPropertyGroup(name) {
-  return PROPERTY_WORDS.test(text(name))
+  const t = text(name)
+  if (PROPERTY_WORDS.test(t)) return true
+  return !JOBS_OR_SERVICES.test(t) && t.includes('บ้าน')
 }
 
 /** Days since a Firestore timestamp (or null when never). */
